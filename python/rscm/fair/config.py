@@ -21,8 +21,6 @@ import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import numpy as np
-
 from rscm import names
 from rscm._lib.fair import (
     AerosolCloudBuilder,
@@ -38,8 +36,6 @@ from rscm.fair import naming
 from rscm.spec import ComponentSpec, Lag
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     from rscm._lib.core import ModelBuilder, RustComponent
 
 FairConfig = dict[str, Any]
@@ -476,26 +472,9 @@ SUBTOTAL_CATEGORIES = {
 """Categories of the agents in each ForcingAggregation subtotal."""
 
 
-def forcing_subtotals(
-    config: FairConfig, forcing: Mapping[str, float]
-) -> dict[str, float]:
-    """Return the ForcingAggregation subtotals of the agents' `forcing`, NaN skipped."""
-    agents = forcing_agents(config)
-    return {
-        name: float(
-            np.nansum(
-                [
-                    forcing[naming.forcing(s)]
-                    for s in agents
-                    if forcing_category(s) in categories
-                ]
-            )
-        )
-        for name, categories in SUBTOTAL_CATEGORIES.items()
-    }
-
-
-def _aggregation(config: FairConfig) -> ComponentSpec:
+def _aggregation(
+    config: FairConfig, *, scale_prescribed_forcing: bool
+) -> ComponentSpec:
     agents = []
     for s in forcing_agents(config):
         agent = {
@@ -506,6 +485,8 @@ def _aggregation(config: FairConfig) -> ComponentSpec:
         if s["input_mode"] == "forcing":
             agent["prescribed"] = naming.prescribed_forcing(s)
             agent["temperature_feedback"] = _value(s["forcing_temperature_feedback"])
+            if scale_prescribed_forcing:
+                agent["scale"] = _value(s["forcing_scale"])
         agents.append(agent)
     return ComponentSpec(ForcingAggregationBuilder, {"agents": agents})
 
@@ -542,7 +523,7 @@ def component_specs(
 
 
 def _component_specs(
-    config: FairConfig, *, energy_balance: bool
+    config: FairConfig, *, energy_balance: bool, scale_prescribed_forcing: bool = False
 ) -> dict[str, ComponentSpec]:
     gases = [s for s in config["species"] if is_ghg(s)]
     result = {}
@@ -561,7 +542,9 @@ def _component_specs(
     entry = _calculated(config, "aci")
     if entry is not None:
         result["AerosolCloud"] = _aerosol_cloud(config, entry)
-    result["ForcingAggregation"] = _aggregation(config)
+    result["ForcingAggregation"] = _aggregation(
+        config, scale_prescribed_forcing=scale_prescribed_forcing
+    )
     if energy_balance:
         result["EnergyBalance"] = _energy_balance(config)
     return result
@@ -606,20 +589,19 @@ def with_lags(builder: ModelBuilder, config: FairConfig) -> ModelBuilder:
 def initial_values(
     config: FairConfig, *, energy_balance: bool = True
 ) -> dict[str, float]:
-    """Return FaIR's values at the first time of every variable the components write.
+    """Return FaIR's values at the first time of the variables the components write.
 
     `energy_balance` matches `components`.
+    The initialise hooks set the rest from the first prescribed forcing:
+    the forcing of each prescribed agent, the total and subtotals,
+    and the energy balance's stochastic forcing and energy imbalance.
     """
-    values = dict.fromkeys(
-        (names.ERF, names.EFFICACY_ADJUSTED_ERF, *SUBTOTAL_CATEGORIES), 0.0
-    )
+    values = {names.EFFICACY_ADJUSTED_ERF: 0.0}
     if energy_balance:
         n_layers = len(config["climate"]["ocean_heat_capacity"])
         values |= dict.fromkeys(
             (
-                names.STOCHASTIC_FORCING,
                 names.OCEAN_HEAT_CONTENT,
-                names.NET_ENERGY_IMBALANCE,
                 *map(naming.layer_temperature, range(n_layers)),
             ),
             0.0,
@@ -637,5 +619,6 @@ def initial_values(
                 s["baseline_concentration"]
             )
     for s in forcing_agents(config):
-        values[naming.forcing(s)] = 0.0
+        if s["input_mode"] != "forcing":
+            values[naming.forcing(s)] = 0.0
     return values

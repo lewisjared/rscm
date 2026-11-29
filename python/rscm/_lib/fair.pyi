@@ -138,7 +138,8 @@ class ForcingAggregationBuilder(ComponentBuilder):
 
     **Parameter keys**
 
-    - `agents`: `forcing`, `category`, `prescribed`, `efficacy`, `temperature_feedback`
+    - `agents`: `forcing`, `category`, `prescribed`, `efficacy`, `scale`,
+      `temperature_feedback`
     - `total`, `efficacy_adjusted`, `surface_temperature`
 
     Inputs, outputs and states are listed on the

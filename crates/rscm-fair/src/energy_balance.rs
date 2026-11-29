@@ -42,6 +42,9 @@
 //! # Outputs
 //!
 //! - `Net Energy Imbalance` (W/m^2), the top of atmosphere energy imbalance.
+//!
+//! Its initialise hook starts `Stochastic Forcing` and `Net Energy Imbalance`
+//! from the first total effective radiative forcing, or zero without one, as FaIR does.
 
 use crate::constants::{
     efficacy_adjusted_forcing, forcing_unit, get, surface_temperature, temperature_unit,
@@ -52,6 +55,7 @@ use rscm_core::component::{
     Component, ComponentState, InputState, OutputWriter, VariableDefinition,
 };
 use rscm_core::errors::{RSCMError, RSCMResult};
+use rscm_core::model::InitialValues;
 use rscm_core::names::{
     ocean_layer_temperature, NET_ENERGY_IMBALANCE, OCEAN_HEAT_CONTENT, STOCHASTIC_FORCING,
 };
@@ -264,6 +268,18 @@ impl Component for EnergyBalance {
         definitions
     }
 
+    fn initialised_variables(&self) -> Vec<String> {
+        [STOCHASTIC_FORCING, NET_ENERGY_IMBALANCE]
+            .map(String::from)
+            .to_vec()
+    }
+
+    fn initialise(&self, values: &mut InitialValues) -> RSCMResult<()> {
+        let forcing = values.get(&self.parameters.forcing)?.unwrap_or(0.0);
+        values.set(STOCHASTIC_FORCING, forcing)?;
+        values.set(NET_ENERGY_IMBALANCE, forcing)
+    }
+
     fn solve_into(
         &self,
         t_current: Time,
@@ -320,6 +336,30 @@ mod tests {
             efficacy_adjusted_forcing: efficacy_adjusted_forcing(),
         })
         .unwrap()
+    }
+
+    /// The first stochastic forcing and energy imbalance of the component alone on `forcing`.
+    fn first_state(forcing: FloatValue) -> (FloatValue, FloatValue) {
+        let c = component();
+        let mut initial: Vec<(String, FloatValue)> = (0..3)
+            .map(|layer| (c.layer_temperature(layer), 0.0))
+            .collect();
+        initial.push((OCEAN_HEAT_CONTENT.to_string(), 0.0));
+        let first = crate::constants::first_values(
+            c,
+            &[
+                (&total_forcing(), forcing_unit(), forcing),
+                (&efficacy_adjusted_forcing(), forcing_unit(), forcing),
+            ],
+            &initial,
+        );
+        (first(STOCHASTIC_FORCING), first(NET_ENERGY_IMBALANCE))
+    }
+
+    #[test]
+    fn initialise_starts_from_first_forcing() {
+        assert_eq!(first_state(1.5), (1.5, 1.5));
+        assert_eq!(first_state(FloatValue::NAN), (0.0, 0.0));
     }
 
     #[test]

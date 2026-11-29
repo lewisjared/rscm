@@ -12,8 +12,6 @@ from rscm.fair import naming
 from rscm.fair.config import (
     FairConfig,
     _component_specs,
-    forcing_agents,
-    forcing_subtotals,
     initial_values,
     lags,
 )
@@ -72,7 +70,8 @@ def setup_model(
     `TimeAxis.from_values(timebounds)`.
 
     FaIR ignores `forcing_scale` for prescribed forcing.
-    `scale_prescribed_forcing` applies it to the inputs, as fair-calibrate does.
+    `scale_prescribed_forcing` applies it to the unscaled inputs in ForcingAggregation,
+    as fair-calibrate does outside FaIR.
     Raises an `InputValidationError` before building anything
     if the configuration or inputs are invalid, see `rscm.fair.validation`.
     Emissions so negative that a CO2, CH4 or N2O concentration reaches zero
@@ -95,31 +94,18 @@ def _setup_model(
 ) -> ModelSetup:
     """`setup_model` for a configuration and inputs that are already validated."""
     n_timebounds = len(time_axis)
-    scales = prescribed_forcing_scales(config) if scale_prescribed_forcing else {}
-    prescribed = {}
-    first = {}
-    for name, (values, unit) in inputs.items():
-        array = _on_timebounds(name, values, n_timebounds)
-        if name in scales:
-            array = array * scales[name]
-        first[name] = float(array[0])
-        prescribed[name] = (array, unit)
-    initial = initial_values(config)
-    agents = [naming.forcing(s) for s in forcing_agents(config)]
-    # FaIR's first forcing is the prescribed forcing, before any feedback.
-    for s in forcing_agents(config):
-        name = naming.prescribed_forcing(s)
-        if s["input_mode"] == "forcing" and name in first:
-            initial[naming.forcing(s)] = first[name]
-    total = float(np.nansum([initial[agent] for agent in agents]))
-    # FaIR starts its energy balance state from the first total forcing.
-    for name in (names.ERF, names.NET_ENERGY_IMBALANCE, names.STOCHASTIC_FORCING):
-        initial[name] = total
-    initial |= forcing_subtotals(config, initial)
+    prescribed = {
+        name: (_on_timebounds(name, values, n_timebounds), unit)
+        for name, (values, unit) in inputs.items()
+    }
     spec = ModelSpec(
-        components=_component_specs(config, energy_balance=True),
+        components=_component_specs(
+            config,
+            energy_balance=True,
+            scale_prescribed_forcing=scale_prescribed_forcing,
+        ),
         lags=lags(config),
-        initial_values=initial,
+        initial_values=initial_values(config),
         name="FaIR",
     )
     series = from_inputs(

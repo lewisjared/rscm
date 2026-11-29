@@ -26,6 +26,8 @@ from rscm.core import (
     GridType,
     InterpolationStrategy,
     ModelBuilder,
+    Patch,
+    PrescribedLayout,
     TimeAxis,
     Timeseries,
     VariableRole,
@@ -54,9 +56,11 @@ from rscm.fair.run import _on_timebounds
 from rscm.magicc import ClimateUDEBBuilder
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from numpy.typing import NDArray
 
-    from rscm.core import TimeseriesCollection
+    from rscm.core import Model, TimeseriesCollection
 
 DATA = Path(__file__).parent / "data" / "fair"
 CALIBRATION = DATA / "calibration"
@@ -367,6 +371,77 @@ def test_ensemble() -> None:
     assert isinstance(result, xr.Dataset)
     for member, run in runs.items():
         _assert_ensemble_member(result.sel(scenario="historical", config=member), run)
+
+
+def _unscaled(run: Run) -> dict[str, Any]:
+    """The inputs of a calibrated run with its prescribed forcing scale undone."""
+    inputs = _inputs(run.config, run.timebounds, run.timepoints)
+    for variable, scale in prescribed_forcing_scales(run.config).items():
+        values, unit = inputs[variable]
+        inputs[variable] = (values / scale, unit)
+    return inputs
+
+
+def _assert_same_timeseries(
+    model: Model, expected: Model, skip: Collection[str] = ()
+) -> None:
+    actual, reference = model.timeseries(), expected.timeseries()
+    assert list(actual) == list(reference)
+    for name in reference:
+        if name in skip:
+            continue
+        assert np.array_equal(
+            actual[name].values(), reference[name].values(), equal_nan=True
+        ), name
+
+
+def test_scale_prescribed_forcing_matches_scaled_inputs() -> None:
+    run = load(f"calibrated_{CALIBRATION_MEMBERS[0]}")
+    unscaled = _unscaled(run)
+    scaled = dict(unscaled)
+    scales = prescribed_forcing_scales(run.config)
+    for variable, scale in scales.items():
+        values, unit = unscaled[variable]
+        scaled[variable] = (values * scale, unit)
+
+    model = setup_model(
+        run.config, unscaled, run.time_axis, scale_prescribed_forcing=True
+    ).run()
+
+    expected = setup_model(run.config, scaled, run.time_axis).run()
+    _assert_same_timeseries(model, expected, skip=scales)
+
+
+def test_template_members_differ_in_forcing_scale() -> None:
+    """One template and scenario serve members that differ only in a forcing scale."""
+    run = load(f"calibrated_{CALIBRATION_MEMBERS[0]}")
+    inputs = _unscaled(run)
+    other = copy.deepcopy(run.config)
+    volcanic = next(s for s in other["species"] if s["type"] == "volcanic")
+    volcanic["forcing_scale"] = 1.25 * volcanic["forcing_scale"]
+    setups = [
+        setup_model(config, inputs, run.time_axis, scale_prescribed_forcing=True)
+        for config in (run.config, other)
+    ]
+    first = setups[0]
+    collection = first.collection()
+    template = first.spec.compile(run.time_axis, PrescribedLayout.of(collection))
+    scenario = template.prepare(collection)
+
+    for member in setups:
+        assert member.spec.initial_values == first.spec.initial_values
+        aggregation = member.spec.components["ForcingAggregation"].build()
+        model = template.instantiate(
+            scenario, Patch({"ForcingAggregation": aggregation})
+        )
+        model.run()
+        _assert_same_timeseries(model, member.run())
+    volcanic_forcing = naming.forcing(volcanic)
+    first_forcing, second_forcing = (
+        np.asarray(member.run().timeseries()[volcanic_forcing].values())
+        for member in setups
+    )
+    assert not np.array_equal(first_forcing, second_forcing)
 
 
 def test_ensemble_prescribed() -> None:
