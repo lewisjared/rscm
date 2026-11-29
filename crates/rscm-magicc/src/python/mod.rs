@@ -67,9 +67,7 @@ impl ClimateUDEBBuilder {
         let component = ClimateUDEB::from_parameters(self.parameters.clone())
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
         Ok(component
-            .parameters()
-            .subannual_forcing
-            .as_ref()
+            .subannual_forcing()
             .map(|f| (f.regional_pattern, f.internal_efficacy.unwrap_or(1.0))))
     }
 
