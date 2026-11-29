@@ -18,6 +18,7 @@ use crate::timeseries::{FloatValue, TimeAxis};
 use crate::timeseries_collection::{TimeseriesCollection, TimeseriesData, TimeseriesItem};
 
 use super::builder::{component_type, InitialValue, ModelBuilder, RegionValues};
+use super::initialise::{run_hooks, set_first};
 use super::parameters::ParameterSpace;
 use super::plan::StepPlan;
 use super::record::{Load, Record};
@@ -186,6 +187,34 @@ impl Member {
         for (slot, values) in &self.first_values {
             set_first(collection.data_mut(*slot), values);
         }
+    }
+
+    /// Run the initialise hooks of `graph` over `collection`, which [`Self::fill`] has filled.
+    fn initialise(
+        &self,
+        scenario: &Scenario,
+        plan: &StepPlan,
+        graph: &CGraph,
+        collection: &mut TimeseriesCollection,
+    ) -> RSCMResult<()> {
+        // Members of a model without hooks allocate nothing per prescribed variable.
+        let hooked = plan
+            .steps
+            .iter()
+            .any(|step| !graph[step.node].initialised_variables().is_empty());
+        if !hooked {
+            return Ok(());
+        }
+        let configured: HashSet<usize> = collection
+            .iter()
+            .enumerate()
+            .filter(|(slot, item)| {
+                scenario.series.iter().any(|(filled, _)| filled == slot)
+                    || self.builder.has_initial_value(&item.name)
+            })
+            .map(|(slot, _)| slot)
+            .collect();
+        run_hooks(graph, plan, collection, &configured)
     }
 }
 
@@ -357,10 +386,23 @@ impl Template {
     /// Fails for a scenario another template prepared, an initial value for an unknown variable,
     /// or a replacement component of another type or with other definitions.
     pub fn instantiate(&self, scenario: &Scenario, patch: &Patch) -> RSCMResult<Model> {
+        self.instantiate_with(scenario, patch, true)
+    }
+
+    /// [`Self::instantiate`], running the initialise hooks only if `hooks`.
+    fn instantiate_with(
+        &self,
+        scenario: &Scenario,
+        patch: &Patch,
+        hooks: bool,
+    ) -> RSCMResult<Model> {
         let member = self.member(scenario, patch)?;
         let mut graph = (*self.graph).clone();
         let mut collection = (*self.collection).clone();
         member.fill(scenario, &mut graph, &mut collection);
+        if hooks {
+            member.initialise(scenario, &self.step_plan, &graph, &mut collection)?;
+        }
         Ok(Model::from_plan(
             graph,
             collection,
@@ -374,13 +416,15 @@ impl Template {
     /// Return `graph` and `collection`, made from this template, to its first step for `scenario`.
     ///
     /// Storage nothing else shares has the template's or scenario's values copied back in place.
+    /// Fails, changing nothing, unless the patch is valid.
+    /// Otherwise returns the member's builder with the result of its initialise hooks.
     pub(super) fn reset(
         &self,
         scenario: &Scenario,
         patch: &Patch,
         graph: &mut CGraph,
         collection: &mut TimeseriesCollection,
-    ) -> RSCMResult<Arc<ModelBuilder>> {
+    ) -> RSCMResult<(Arc<ModelBuilder>, RSCMResult<()>)> {
         let member = self.member(scenario, patch)?;
         for node in graph.node_indices() {
             graph[node] = self.graph[node].clone();
@@ -399,7 +443,8 @@ impl Template {
             }
         }
         member.apply(graph, collection);
-        Ok(member.builder)
+        let hooks = member.initialise(scenario, &self.step_plan, graph, collection);
+        Ok((member.builder, hooks))
     }
 
     /// Check `patch` against this template and `scenario`, without changing any storage.
@@ -422,6 +467,7 @@ impl Template {
             let node = self.nodes[builder.replace_component(label, component.clone())?];
             let existing = self.graph[node].definitions();
             check_same_definitions(label, &existing, &component.definitions())?;
+            check_same_initialised(label, &self.graph[node], component)?;
             components.push((node, component.clone()));
         }
         let mut first_values = Vec::with_capacity(patch.initial_values.len());
@@ -527,7 +573,9 @@ impl Template {
             components,
             initial_values: patch.initial_values.clone(),
         };
-        self.instantiate(scenario, &member)?
+        // A restored record supplies every value, so its hooks would only be overwritten.
+        let hooks = matches!(load, Load::History);
+        self.instantiate_with(scenario, &member, hooks)?
             .load_record(record, load)
     }
 
@@ -593,6 +641,32 @@ fn check_same_definitions(
     }
 }
 
+/// Fail unless a replacement for `label` initialises exactly the variables of the component it replaces.
+fn check_same_initialised(label: &str, existing: &C, replacement: &C) -> RSCMResult<()> {
+    let sorted = |component: &C| {
+        let mut names = component.initialised_variables();
+        names.sort();
+        names
+    };
+    let (existing, replacement) = (sorted(existing), sorted(replacement));
+    if existing == replacement {
+        return Ok(());
+    }
+    let show = |names: &[String]| {
+        if names.is_empty() {
+            "none".to_string()
+        } else {
+            names.join(", ")
+        }
+    };
+    Err(RSCMError::Error(format!(
+        "Component '{label}' cannot be replaced by one that initialises other variables, \
+         it initialises {}, the template's {}",
+        show(&replacement),
+        show(&existing)
+    )))
+}
+
 /// How `replacement` differs from `existing`, or `None` when they are the same.
 fn definitions_difference(
     existing: &[VariableDefinition],
@@ -612,12 +686,4 @@ fn definitions_difference(
         (None, None) => "its definitions are in another order".to_string(),
     };
     Some(detail)
-}
-
-fn set_first(data: &mut TimeseriesData, values: &[FloatValue]) {
-    match data {
-        TimeseriesData::Scalar(ts) => ts.set_all(0, values),
-        TimeseriesData::FourBox(ts) => ts.set_all(0, values),
-        TimeseriesData::Hemispheric(ts) => ts.set_all(0, values),
-    }
 }

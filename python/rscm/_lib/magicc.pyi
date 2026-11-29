@@ -456,8 +456,6 @@ class CH4OxidationBuilder(ComponentBuilder):
     @staticmethod
     def from_parameters(parameters: CH4OxidationParameters) -> CH4OxidationBuilder:  # type: ignore[override]
         """Create a builder from a parameter dictionary."""
-    def initial_values(self, ch4_concentration: float) -> dict[str, float]:
-        """Return initial CH4 burdens at ``ch4_concentration`` ppb, all natural."""
     def build(self) -> RustComponent:
         """Build the CH4 oxidation component."""
 

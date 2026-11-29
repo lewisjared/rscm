@@ -142,15 +142,18 @@ impl Model {
     ///
     /// Fails, leaving the model unchanged, as [`Template::instantiate`] does,
     /// including for a scenario prepared by another template than this model's.
+    /// A failing initialise hook instead leaves the model at its first step with the patch applied,
+    /// fresh component states and the hooks partly run.
     pub fn reset(&mut self, scenario: &Scenario, patch: &Patch) -> RSCMResult<()> {
-        self.builder =
+        let (builder, hooks) =
             self.template
                 .reset(scenario, patch, &mut self.components, &mut self.collection)?;
+        self.builder = builder;
         for (node, state) in &mut self.component_states {
             *state = self.components[*node].create_initial_state();
         }
         self.time_index = 0;
-        Ok(())
+        hooks
     }
 
     /// Get a reference to a component's internal state.

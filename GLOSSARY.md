@@ -105,6 +105,11 @@ _Avoid_: Own output, persistent output, stock
 The value a variable holds at the first time bound, which every state variable needs before the model runs.
 _Avoid_: Initial condition, initial state, init, spin-up value
 
+**Initialise hook**:
+A component's step that sets initial values of its own variables when a member is instantiated,
+from its parameters and the other initial values.
+_Avoid_: Init hook, setup, initialiser
+
 **Schema**:
 The declaration of a model's variables and of the aggregates computed from them.
 _Avoid_: Registry, variable catalogue, manifest

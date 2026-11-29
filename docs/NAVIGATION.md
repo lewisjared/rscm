@@ -38,4 +38,5 @@ See https://oprypin.github.io/mkdocs-literate-nav/
   * Architecture Decisions
     * [Builder Owns Step Coupling](adr/0001-builder-owns-step-coupling.md)
     * [Point and Average Variables](adr/0002-point-and-average-variables.md)
+    * [Initialise Hooks](adr/0003-initialise-hooks.md)
 * [Changelog](changelog.md)
