@@ -409,6 +409,21 @@ impl Component for PythonComponent {
                 .map_err(|err| rscm_error_from_py(py, err))
         })
     }
+
+    fn member_instance(&self) -> RSCMResult<Option<Arc<dyn Component>>> {
+        Python::attach(|py| {
+            let copy = py
+                .import("copy")
+                .and_then(|copy| copy.call_method1("deepcopy", (self.component.bind(py),)))
+                .map_err(|err| rscm_error_from_py(py, err))?;
+            Ok(Some(Arc::new(Self {
+                component: copy.unbind(),
+                name: self.name.clone(),
+                class_name: self.class_name.clone(),
+                definitions: self.definitions.clone(),
+            }) as Arc<dyn Component>))
+        })
+    }
 }
 
 /// Serialised form of a Python component: its class path and the state from `to_json()`.

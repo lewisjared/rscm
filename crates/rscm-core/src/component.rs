@@ -10,6 +10,7 @@ use pyo3::{pyclass, pymethods};
 use serde::{Deserialize, Serialize};
 use std::any::Any;
 use std::fmt::Debug;
+use std::sync::Arc;
 
 /// How a component uses a variable it declares.
 ///
@@ -530,6 +531,13 @@ pub trait Component: Debug + Send + Sync {
     fn initialise(&self, values: &mut InitialValues) -> RSCMResult<()> {
         let _ = values;
         Ok(())
+    }
+
+    /// A copy for one member to run, or `None` when members may share this instance.
+    ///
+    /// Override it for a component whose solve changes its own fields, such as a Python one.
+    fn member_instance(&self) -> RSCMResult<Option<Arc<dyn Component>>> {
+        Ok(None)
     }
 
     /// Fail unless `state` fits this component's parameters, such as one entry per species in order.

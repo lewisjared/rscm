@@ -2,6 +2,9 @@
 
 use crate::component::{Component, InputState, OutputState, VariableDefinition};
 use crate::errors::{RSCMError, RSCMResult};
+use crate::interpolate::strategies::{
+    InterpolationStrategy, LinearSplineStrategy, PreviousStrategy,
+};
 use crate::model::{InitialValues, Model, ModelBuilder, Patch};
 use crate::state::StateValue;
 use crate::timeseries::{FloatValue, Time, TimeAxis};
@@ -375,16 +378,18 @@ impl Component for Peak {
     }
 }
 
-fn peak(peak: Peak) -> ModelBuilder {
-    let level = crate::timeseries::Timeseries::new(
+fn level(strategy: InterpolationStrategy) -> crate::timeseries::Timeseries<FloatValue> {
+    crate::timeseries::Timeseries::new(
         Array::range(1000.0, 6000.0, 1000.0).insert_axis(numpy::ndarray::Axis(1)),
         Arc::new(TimeAxis::from_values(Array::range(2000.0, 2005.0, 1.0))),
         crate::spatial::ScalarGrid,
         "ppb".to_string(),
-        crate::interpolate::strategies::InterpolationStrategy::from(
-            crate::interpolate::strategies::LinearSplineStrategy::new(true),
-        ),
-    );
+        strategy,
+    )
+}
+
+fn peak(peak: Peak) -> ModelBuilder {
+    let level = level(LinearSplineStrategy::new(true).into());
     let pool = peak.pool;
     let mut builder = ModelBuilder::new();
     builder
@@ -437,4 +442,80 @@ fn reading_the_series_of_a_produced_input_fails() {
             .contains("Peak reads the series of 'Pool', which is not a prescribed input"),
         "{err}"
     );
+}
+
+#[test]
+fn reset_after_restore_takes_the_scenarios_interpolation() {
+    let template = peak(Peak {
+        at: Some(2002.5),
+        pool: false,
+    })
+    .compile()
+    .unwrap();
+    let scenario = |strategy: InterpolationStrategy| {
+        let mut data = TimeseriesCollection::new();
+        data.add_timeseries("Level".to_string(), level(strategy));
+        template.prepare(data).unwrap()
+    };
+    let linear = scenario(LinearSplineStrategy::new(true).into());
+    let previous = scenario(PreviousStrategy::new(true).into());
+    let mut model = template.instantiate(&linear, &Patch::new()).unwrap();
+    model.step();
+    let (mut restored, _) = template.restore(&model.checkpoint().unwrap()).unwrap();
+
+    restored.reset(&previous, &Patch::new()).unwrap();
+    let mut fresh = template.instantiate(&previous, &Patch::new()).unwrap();
+    assert_eq!(first(&restored, "Peak"), first(&fresh, "Peak"));
+    restored.run();
+    fresh.run();
+    assert_eq!(
+        restored.checkpoint().unwrap().to_json().unwrap(),
+        fresh.checkpoint().unwrap().to_json().unwrap()
+    );
+}
+
+/// A member one step in, whose idle [`Seed`] relies on `Pool` and `Spare` from its patch.
+fn idle_member() -> (crate::model::Template, crate::model::Scenario, Model) {
+    let template = builder(seed(2.0), no_hook(), &[("Level", 3.0)])
+        .compile()
+        .unwrap();
+    let scenario = template.prepare(TimeseriesCollection::new()).unwrap();
+    let idle = Arc::new(Seed {
+        factor: None,
+        level_unit: "ppb".into(),
+    });
+    let mut patch = Patch::new();
+    patch
+        .with_component("Seed", idle)
+        .with_initial_value("Pool", 5.0)
+        .with_initial_value("Spare", 1.0);
+    let mut model = template.instantiate(&scenario, &patch).unwrap();
+    model.step();
+    (template, scenario, model)
+}
+
+#[test]
+fn branching_keeps_the_records_initial_values() {
+    let (template, scenario, model) = idle_member();
+    let (branched, _) = template
+        .branch(&scenario, &Patch::new(), &model.checkpoint().unwrap())
+        .unwrap();
+    assert_eq!(first(&branched, "Pool"), 5.0);
+}
+
+#[test]
+fn a_restored_model_keeps_the_records_initial_values() {
+    let (template, _, model) = idle_member();
+    let mut record = model.checkpoint().unwrap();
+    Arc::make_mut(&mut record.builder)
+        .with_initial_values_in_units(HashMap::from([("Level".into(), (0.003, "ppm".into()))]));
+    let (restored, _) = template.restore(&record).unwrap();
+    assert!(restored.builder.has_initial_value("Pool"));
+    assert!(restored.builder.has_initial_value("Spare"));
+    let level = restored
+        .builder
+        .initial_values()
+        .find(|(name, _)| *name == "Level");
+    assert_eq!(level.unwrap().1.unit.as_deref(), Some("ppm"));
+    Model::branch(&restored.checkpoint().unwrap(), Default::default()).unwrap();
 }

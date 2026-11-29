@@ -466,6 +466,11 @@ impl ModelBuilder {
         Ok(copy)
     }
 
+    /// Each configured initial value, by variable name.
+    pub(super) fn initial_values(&self) -> impl Iterator<Item = (&String, &InitialValue)> {
+        self.initial_values.iter()
+    }
+
     pub(super) fn has_initial_value(&self, name: &str) -> bool {
         self.initial_values.contains_key(name)
     }
@@ -780,7 +785,7 @@ impl ModelBuilder {
     pub fn build_with_warnings(&self) -> RSCMResult<(Model, Vec<String>)> {
         let template = self.compile()?;
         let scenario = template.prepare(self.prescribed_variables.clone())?;
-        let model = template.instantiate(&scenario, &Default::default())?;
+        let model = template.instantiate_built(&scenario)?;
         Ok((model, scenario.warnings().to_vec()))
     }
 

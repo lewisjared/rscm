@@ -237,6 +237,18 @@ impl TimeseriesData {
         }
     }
 
+    /// Copy every time step and the interpolation strategy from `other`, which must have the same grid and length.
+    pub(crate) fn copy_from(&mut self, other: &TimeseriesData) {
+        match (self, other) {
+            (TimeseriesData::Scalar(to), TimeseriesData::Scalar(from)) => to.copy_from(from),
+            (TimeseriesData::FourBox(to), TimeseriesData::FourBox(from)) => to.copy_from(from),
+            (TimeseriesData::Hemispheric(to), TimeseriesData::Hemispheric(from)) => {
+                to.copy_from(from)
+            }
+            _ => panic!("copy_from needs matching grids"),
+        }
+    }
+
     /// Set a scalar value at the given time index
     ///
     /// # Errors

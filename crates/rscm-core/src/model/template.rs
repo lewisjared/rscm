@@ -146,6 +146,17 @@ pub struct Template {
     /// Variables read from prescribed data.
     prescribed: Arc<HashSet<String>>,
     step_plan: Arc<StepPlan>,
+    /// The index of each component members cannot share, whose node holds an unrun copy.
+    private: Arc<[usize]>,
+}
+
+/// Which instance of a component members cannot share a new member runs.
+#[derive(Clone, Copy)]
+enum Instances {
+    /// A copy of the template's or the patch's.
+    Copies,
+    /// The builder's own, for the one member of a model built directly.
+    Builders,
 }
 
 /// Prescribed data converted for one [`Template`], to instantiate any number of members from.
@@ -229,7 +240,7 @@ impl Scenario {
 #[derive(Debug, Clone, Default)]
 pub struct Patch {
     components: BTreeMap<String, C>,
-    initial_values: BTreeMap<String, RegionValues>,
+    initial_values: BTreeMap<String, InitialValue>,
 }
 
 impl Patch {
@@ -245,8 +256,9 @@ impl Patch {
 
     /// Set a variable's initial value in every region, in the unit the template stores it in.
     pub fn with_initial_value(&mut self, name: impl Into<String>, value: FloatValue) -> &mut Self {
+        let values = RegionValues::Uniform(value);
         self.initial_values
-            .insert(name.into(), RegionValues::Uniform(value));
+            .insert(name.into(), InitialValue { values, unit: None });
         self
     }
 
@@ -256,8 +268,9 @@ impl Patch {
         name: impl Into<String>,
         values: Vec<FloatValue>,
     ) -> &mut Self {
+        let values = RegionValues::PerRegion(values);
         self.initial_values
-            .insert(name.into(), RegionValues::PerRegion(values));
+            .insert(name.into(), InitialValue { values, unit: None });
         self
     }
 
@@ -277,12 +290,22 @@ impl Template {
         builder: ModelBuilder,
         layout: PrescribedLayout,
         time_axis: Arc<TimeAxis>,
-        graph: CGraph,
+        mut graph: CGraph,
         nodes: Vec<NodeIndex>,
         collection: TimeseriesCollection,
         prescribed: HashSet<String>,
         step_plan: StepPlan,
     ) -> Self {
+        let mut private = Vec::new();
+        for (index, (_, component)) in builder.labelled_components().enumerate() {
+            // One that cannot be copied stays the builder's, so only a model built directly can run it.
+            match component.member_instance() {
+                Ok(None) => continue,
+                Ok(Some(instance)) => graph[nodes[index]] = instance,
+                Err(_) => {}
+            }
+            private.push(index);
+        }
         Self {
             id: NEXT_TEMPLATE.fetch_add(1, Ordering::Relaxed),
             builder: Arc::new(builder),
@@ -293,6 +316,7 @@ impl Template {
             collection: Arc::new(collection),
             prescribed: Arc::new(prescribed),
             step_plan: Arc::new(step_plan),
+            private: private.into(),
         }
     }
 
@@ -383,10 +407,18 @@ impl Template {
     ///
     /// The model's builder is this template's with the patch and the scenario's data,
     /// so a checkpoint of it restores without the template.
+    /// The model runs its own copy of each component that [`crate::component::Component::member_instance`] copies.
     /// Fails for a scenario another template prepared, an initial value for an unknown variable,
-    /// or a replacement component of another type or with other definitions.
+    /// a replacement component of another type or with other definitions,
+    /// or a component that fails to copy.
     pub fn instantiate(&self, scenario: &Scenario, patch: &Patch) -> RSCMResult<Model> {
-        self.instantiate_with(scenario, patch, true)
+        self.instantiate_with(scenario, patch, true, Instances::Copies)
+    }
+
+    /// [`Self::instantiate`] with an empty patch, running the builder's own components,
+    /// so a model built directly runs the instances it was given.
+    pub(super) fn instantiate_built(&self, scenario: &Scenario) -> RSCMResult<Model> {
+        self.instantiate_with(scenario, &Patch::new(), true, Instances::Builders)
     }
 
     /// [`Self::instantiate`], running the initialise hooks only if `hooks`.
@@ -395,8 +427,9 @@ impl Template {
         scenario: &Scenario,
         patch: &Patch,
         hooks: bool,
+        instances: Instances,
     ) -> RSCMResult<Model> {
-        let member = self.member(scenario, patch)?;
+        let member = self.member(scenario, patch, instances)?;
         let mut graph = (*self.graph).clone();
         let mut collection = (*self.collection).clone();
         member.fill(scenario, &mut graph, &mut collection);
@@ -425,7 +458,7 @@ impl Template {
         graph: &mut CGraph,
         collection: &mut TimeseriesCollection,
     ) -> RSCMResult<(Arc<ModelBuilder>, RSCMResult<()>)> {
-        let member = self.member(scenario, patch)?;
+        let member = self.member(scenario, patch, Instances::Copies)?;
         for node in graph.node_indices() {
             graph[node] = self.graph[node].clone();
         }
@@ -438,7 +471,7 @@ impl Template {
                 continue;
             }
             match Arc::get_mut(item) {
-                Some(owned) => owned.data.copy_steps_from(&source.data, source.data.len()),
+                Some(owned) => owned.data.copy_from(&source.data),
                 None => *item = source.clone(),
             }
         }
@@ -448,19 +481,61 @@ impl Template {
     }
 
     /// Check `patch` against this template and `scenario`, without changing any storage.
-    fn member(&self, scenario: &Scenario, patch: &Patch) -> RSCMResult<Member> {
+    fn member(
+        &self,
+        scenario: &Scenario,
+        patch: &Patch,
+        instances: Instances,
+    ) -> RSCMResult<Member> {
         if scenario.template != self.id {
             return Err(RSCMError::Error(
                 "The scenario was prepared by another template".to_string(),
             ));
         }
-        if patch.is_empty() {
-            return Ok(Member {
+        let mut member = if patch.is_empty() {
+            Member {
                 builder: scenario.builder.clone(),
                 components: Vec::new(),
                 first_values: Vec::new(),
-            });
+            }
+        } else {
+            self.patched(scenario, patch)?
+        };
+        self.isolate(&mut member, instances)?;
+        Ok(member)
+    }
+
+    /// Give `member` its instance of each component members cannot share.
+    fn isolate(&self, member: &mut Member, instances: Instances) -> RSCMResult<()> {
+        for &index in self.private.iter() {
+            let node = self.nodes[index];
+            let (label, current) = member
+                .builder
+                .labelled_components()
+                .nth(index)
+                .expect("the builder has the template's labels");
+            let label = label.to_string();
+            let instance = match instances {
+                Instances::Builders => current.clone(),
+                Instances::Copies => {
+                    let patched = member.components.iter().find(|(n, _)| *n == node);
+                    let source = patched.map_or(&self.graph[node], |(_, component)| component);
+                    let Some(instance) = member_instance(&label, source)? else {
+                        continue;
+                    };
+                    Arc::make_mut(&mut member.builder)
+                        .replace_component(&label, instance.clone())?;
+                    instance
+                }
+            };
+            member.components.retain(|(n, _)| *n != node);
+            member.components.push((node, instance));
         }
+        Ok(())
+    }
+
+    /// The member `patch` makes, before [`Self::isolate`].
+    fn patched(&self, scenario: &Scenario, patch: &Patch) -> RSCMResult<Member> {
         let mut builder = (*scenario.builder).clone();
         let mut components = Vec::with_capacity(patch.components.len());
         for (label, component) in &patch.components {
@@ -471,7 +546,7 @@ impl Template {
             components.push((node, component.clone()));
         }
         let mut first_values = Vec::with_capacity(patch.initial_values.len());
-        for (name, values) in &patch.initial_values {
+        for (name, initial) in &patch.initial_values {
             let collection = &self.collection;
             let slot = collection.position(name).ok_or_else(|| {
                 let names: Vec<&str> = collection.iter().map(|item| item.name.as_str()).collect();
@@ -480,17 +555,13 @@ impl Template {
                     suggestions: close_matches(name, &names),
                 }
             })?;
-            let initial = InitialValue {
-                values: values.clone(),
-                unit: None,
-            };
             let data = &collection.items()[slot].data;
             let resolved = initial.resolve(name, data.unit(), data.grid())?;
             // Prescribed data supplies its own first value, as when building.
             if !scenario.series.iter().any(|(filled, _)| *filled == slot) {
                 first_values.push((slot, resolved));
             }
-            builder.with_initial_value(name.clone(), initial.values, None);
+            builder.with_initial_value(name.clone(), initial.values.clone(), initial.unit.clone());
         }
         Ok(Member {
             builder: Arc::new(builder),
@@ -555,7 +626,8 @@ impl Template {
         Ok((model, warnings))
     }
 
-    /// A member with the record's components, the patch applied over them, and the record loaded.
+    /// A member with the record's components and initial values, the patch applied over them,
+    /// and the record loaded.
     fn member_from(
         &self,
         record: &Record,
@@ -563,19 +635,25 @@ impl Template {
         patch: &Patch,
         load: Load,
     ) -> RSCMResult<Model> {
-        let saved = record.builder.snapshot()?;
-        let mut components: BTreeMap<String, C> = saved
+        let mut components: BTreeMap<String, C> = record
+            .builder
             .labelled_components()
             .map(|(label, component)| (label.to_string(), component.clone()))
             .collect();
         components.extend(patch.components.clone());
+        let mut initial_values: BTreeMap<String, InitialValue> = record
+            .builder
+            .initial_values()
+            .map(|(name, initial)| (name.clone(), initial.clone()))
+            .collect();
+        initial_values.extend(patch.initial_values.clone());
         let member = Patch {
             components,
-            initial_values: patch.initial_values.clone(),
+            initial_values,
         };
         // A restored record supplies every value, so its hooks would only be overwritten.
         let hooks = matches!(load, Load::History);
-        self.instantiate_with(scenario, &member, hooks)?
+        self.instantiate_with(scenario, &member, hooks, Instances::Copies)?
             .load_record(record, load)
     }
 
@@ -621,6 +699,13 @@ impl Template {
             None => Ok(()),
         }
     }
+}
+
+/// A member's own instance of `component`, or `None` when members share it.
+fn member_instance(label: &str, component: &C) -> RSCMResult<Option<C>> {
+    component
+        .member_instance()
+        .map_err(|e| RSCMError::Error(format!("Could not copy component {label}: {e}")))
 }
 
 fn structure_mismatch(detail: String) -> RSCMError {
