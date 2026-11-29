@@ -6,14 +6,15 @@ A configuration is a plain dict:
 - ``components``: the Rust parameters of each component, keyed by component name
   such as ``"TerrestrialCarbon"``.
 - ``initial_values``: the value at the first time bound of each state variable,
-  apart from those of ClimateUDEB and ForcingAggregation, which `setup` calculates
-  from the forcing at the first time bound.
+  apart from ClimateUDEB's, which start from an unperturbed climate.
   CH4Oxidation's burdens default to all CH4 natural at the initial CH4 concentration.
 - ``initial_forcing`` (optional): the forcing of ForcingAggregation agents
   at the first time bound, before their scale, keyed by agent variable,
   with four values for a regional agent and one otherwise.
   The four-box F-gas agent otherwise starts from its forcing over the first step,
   as in MAGICC7, and other agents from their prescribed forcing, or zero.
+  Initialise hooks aggregate these into the first total and efficacy-adjusted ERF
+  and ClimateUDEB's first heat uptake, so a member's own parameters set them.
 
 The inputs map each prescribed variable to its values and unit,
 with one value per time bound.
@@ -61,10 +62,11 @@ from rscm.interop import _grid_of, from_inputs
 from rscm.magicc import prescribed as pr
 from rscm.names import (
     ATMOSPHERIC_CONCENTRATIONS_CO2,
-    EFFICACY_ADJUSTED_ERF,
     EQUILIBRIUM_CLIMATE_SENSITIVITY,
-    ERF_F_GASES,
     NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3,
+    OCEAN_HEAT_CONTENT,
+    SEA_LEVEL_RISE_THERMAL_EXPANSION,
+    SEA_SURFACE_TEMPERATURE,
     SURFACE_AIR_TEMPERATURE_CHANGE,
 )
 from rscm.spec import ComponentSpec, Lag, ModelSetup, ModelSpec
@@ -76,7 +78,7 @@ if TYPE_CHECKING:
     from numpy.typing import ArrayLike, NDArray
 
     from rscm._lib.core import RustComponent
-    from rscm.core import Model, StateValue
+    from rscm.core import Model
 
     Inputs = Mapping[str, tuple[ArrayLike, str]]
 
@@ -335,104 +337,50 @@ def _with_nitrate_pattern_source(config: ModelConfig) -> ModelConfig:
     }
 
 
-def _initial_forcing(
+def _agent_initial_values(
     agents: Sequence[Mapping[str, Any]],
-    first: Mapping[str, NDArray[np.float64]],
-    given: Mapping[str, Sequence[float]],
-) -> list[list[float]]:
-    """Return the forcing of each agent variable at the first time bound.
+    given: Mapping[str, ArrayLike],
+    declared: Collection[str],
+) -> tuple[dict[str, float], dict[str, list[float]]]:
+    """Return ``initial_forcing`` as scalar and four-box values of agent variables.
 
-    A given agent's forcing goes to its first variable, and its others are zero.
+    A sum-of agent's forcing goes to its first variable, and its others are zero.
+    It also goes to the agent's own variable, if a component in ``declared`` has it.
     """
-    out = []
+    scalars: dict[str, float] = {}
+    grids: dict[str, list[float]] = {}
     for agent in agents:
         variable = agent["variable"]
-        names = agent.get("sum_of") or [variable]
-        regional = agent.get("regional", False)
-        zero = [0.0] * (4 if regional else 1)
-        if variable in given:
-            out.append([float(v) for v in given[variable]])
-            out.extend(zero for _ in names[1:])
+        if variable not in given:
             continue
-        for name in names:
-            if name not in first:
-                out.append(zero)
-                continue
-            value = first[name] if regional else _global(first[name])
-            out.append(np.atleast_1d(np.asarray(value, dtype=np.float64)).tolist())
-    return out
-
-
-# Components the first halocarbon step may read from, in the model's solve order.
-_UPSTREAM = ("Permafrost", "CH4Chemistry")
-
-
-def _first_fgas_forcing(
-    components: Mapping[str, RustComponent],
-    prescribed: Mapping[str, tuple[NDArray[np.float64], str]],
-    initial_values: Mapping[str, float],
-    time_axis: TimeAxis,
-) -> dict[str, list[float]]:
-    """Return the four-box F-gas forcing over the first step, keyed by its variable.
-
-    MAGICC7 v7.5.3 starts the F-gas agent from it.
-    HalocarbonChemistry solves its first step as in the model,
-    after any Permafrost and CH4Chemistry.
-    Temperatures are zero and states take their initial values.
-    Without ``fgas_regions`` the F-gas forcing is global, as in MAGICC v8,
-    and this returns nothing.
-    """
-    if "HalocarbonChemistry" not in components:
-        return {}
-    n = len(time_axis)
-    t_current, t_next = time_axis.values()[:2]
-    collection = TimeseriesCollection()
-
-    def add(name: str, values: NDArray[np.float64], unit: str) -> None:
-        series = from_inputs({name: (values, unit)}, time_axis)
-        collection.add_timeseries(name, series[name])
-
-    def solve(key: str) -> dict[str, StateValue]:
-        component = components[key]
-        definitions = component.definitions()
-        for d in definitions:
-            if d.role == VariableRole.Output or d.name in collection:
-                continue
-            if d.name in prescribed:
-                add(d.name, *prescribed[d.name])
-            elif d.name == SURFACE_AIR_TEMPERATURE_CHANGE:
-                add(d.name, np.zeros(n), d.unit)
+        sum_of = agent.get("sum_of") or []
+        first = np.atleast_1d(np.asarray(given[variable], dtype=np.float64)).tolist()
+        values = {name: [0.0] * len(first) for name in sum_of}
+        if sum_of:
+            values[sum_of[0]] = first
+        if not sum_of or variable in declared:
+            values[variable] = first
+        for name, value in values.items():
+            if agent.get("regional", False):
+                grids[name] = value
             else:
-                values = np.full(n, np.nan)
-                values[0] = initial_values[d.name]
-                add(d.name, values, d.unit)
-        out = component.solve(t_current, t_next, collection)
-        units = {d.name: d.unit for d in definitions}
-        for name, value in out.items():
-            if name not in collection:
-                row = _values(value)
-                held = np.tile(row, (n, 1)) if len(row) > 1 else np.full(n, row[0])
-                add(name, held, units[name])
-        return out
-
-    for key in _UPSTREAM:
-        if key in components:
-            solve(key)
-    boxes = solve("HalocarbonChemistry")[ERF_F_GASES].as_four_box()
-    return {} if boxes is None else {ERF_F_GASES: boxes.to_list()}
+                scalars[name] = value[0]
+    return scalars, grids
 
 
-def _values(value: StateValue) -> list[float]:
-    grid = value.as_four_box() or value.as_hemispheric()
-    return grid.to_list() if grid is not None else [value.to_scalar()]
+def _climate_initial_values(climate: ComponentSpec) -> dict[str, float]:
+    """Return ClimateUDEB's zero initial temperatures and heat content.
 
-
-def _global(values: NDArray[np.float64]) -> float:
-    if values.ndim == 0:
-        return float(values)
-    if len(values) == 4:  # noqa: PLR2004
-        return float(values @ pr.area_fractions())
-    return float(values.mean())
+    Its hook sets the first heat uptake from the first total ERF.
+    """
+    names = [
+        SURFACE_AIR_TEMPERATURE_CHANGE,
+        SEA_SURFACE_TEMPERATURE,
+        OCEAN_HEAT_CONTENT,
+    ]
+    if climate.parameters.get("thermal_expansion") is not None:
+        names.append(SEA_LEVEL_RISE_THERMAL_EXPANSION)
+    return dict.fromkeys(names, 0.0)
 
 
 def setup(  # noqa: PLR0913
@@ -447,8 +395,6 @@ def setup(  # noqa: PLR0913
     """Return the setup of the ``required`` and any ``optional`` components.
 
     ``time_axis`` has annual steps.
-    ClimateUDEB's initial values and the initial efficacy-adjusted forcing
-    come from the forcing at the first time bound.
     """
     check_axis(time_axis)
     v = Validator()
@@ -457,15 +403,14 @@ def setup(  # noqa: PLR0913
     v.raise_if_any()
     time = np.asarray(time_axis.values(), dtype=np.float64)
     prescribed = _on_axis(v, inputs, time)
-    drivers = {key: values for key, (values, _) in prescribed.items()}
     config = _with_nitrate_pattern_source(config)
     specs = component_specs(config, required=required, optional=optional)
     components = {key: spec.build() for key, spec in specs.items()}
     _check_read(v, inputs, components.values())
     v.raise_if_any()
-    first = {key: values[0] for key, (values, _) in prescribed.items()}
-    given = dict(config.get("initial_forcing", {}))
-    for agent in specs["ForcingAggregation"].parameters["agents"]:
+    given = config.get("initial_forcing", {})
+    agents = specs["ForcingAggregation"].parameters["agents"]
+    for agent in agents:
         v.check(
             agent["variable"] not in given or "pattern_variable" not in agent,
             IssueKind.UNSUPPORTED,
@@ -473,16 +418,8 @@ def setup(  # noqa: PLR0913
             "cannot be given, because the agent takes its pattern from the run",
         )
     v.raise_if_any()
-    if ERF_F_GASES not in given:
-        given |= _first_fgas_forcing(
-            components, prescribed, config["initial_values"], time_axis
-        )
-    aggregation = specs["ForcingAggregation"]
-    total, boxes = aggregation.configure().aggregate(
-        _initial_forcing(aggregation.parameters["agents"], first, given),
-        drivers,
-        list(time),
-    )
+    declared = {d.name for c in components.values() for d in c.definitions()}
+    forcing, grid_forcing = _agent_initial_values(agents, given, declared)
     sea_level = {}
     if "SeaLevelRise" in components:
         sea_level = {
@@ -499,9 +436,10 @@ def setup(  # noqa: PLR0913
         initial_values={
             **config["initial_values"],
             **sea_level,
-            **specs["ClimateUDEB"].configure().initial_values(total),
+            **_climate_initial_values(specs["ClimateUDEB"]),
+            **forcing,
         },
-        initial_grid_values={EFFICACY_ADJUSTED_ERF: boxes},
+        initial_grid_values=grid_forcing,
         grid_weights=grid_weights,
         schema=schema,
         name=name,

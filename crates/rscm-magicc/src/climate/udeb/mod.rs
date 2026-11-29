@@ -33,7 +33,9 @@
 //! # Inputs
 //!
 //! - `Efficacy Adjusted Effective Radiative Forcing` (W/m^2, four-box), only with the
-//!   `include_regional_forcing` parameter, in place of `Effective Radiative Forcing`
+//!   `include_regional_forcing` parameter.
+//!   It drives the climate in place of `Effective Radiative Forcing`,
+//!   whose first value still sets the first heat uptake.
 //! - `2xCO2 Effective Radiative Forcing` (W/m^2), only with the `time_varying_erf_2xco2` parameter
 //!
 //! # Outputs
@@ -79,8 +81,9 @@ use rscm_core::component::{
     OutputState, OutputWriter, TimeseriesType, VariableDefinition, VariableRole,
 };
 use rscm_core::errors::{RSCMError, RSCMResult};
+use rscm_core::model::InitialValues;
 use rscm_core::names::{
-    ANNUAL_MEAN_SURFACE_AIR_TEMPERATURE_CHANGE, EFFICACY_ADJUSTED_ERF, ERF, ERF_2XCO2,
+    ANNUAL_MEAN_SURFACE_AIR_TEMPERATURE_CHANGE, EFFICACY_ADJUSTED_ERF, ERF, ERF_2XCO2, HEAT_UPTAKE,
     SEA_LEVEL_RISE_THERMAL_EXPANSION, SURFACE_AIR_TEMPERATURE_CHANGE,
 };
 use rscm_core::spatial::{FourBoxGrid, FourBoxRegion};
@@ -961,14 +964,24 @@ impl Component for ClimateUDEB {
             ));
         }
         if self.parameters.include_regional_forcing {
-            for definition in &mut definitions {
-                if definition.name == ERF {
-                    *definition =
-                        VariableDefinition::four_box_input(EFFICACY_ADJUSTED_ERF, "W/m^2");
-                }
-            }
+            definitions.push(VariableDefinition::four_box_input(
+                EFFICACY_ADJUSTED_ERF,
+                "W/m^2",
+            ));
         }
         definitions
+    }
+
+    fn initialised_variables(&self) -> Vec<String> {
+        vec![HEAT_UPTAKE.to_string()]
+    }
+
+    /// The first heat uptake is that of an unperturbed climate at the first total ERF.
+    fn initialise(&self, values: &mut InitialValues) -> RSCMResult<()> {
+        let Some(erf) = values.get(ERF)? else {
+            return Ok(());
+        };
+        values.set(HEAT_UPTAKE, self.initial_heat_uptake(erf))
     }
 
     fn solve(
@@ -1045,6 +1058,79 @@ mod tests {
 
     fn default_state(component: &ClimateUDEB) -> ClimateUDEBState {
         component.initial_state()
+    }
+
+    /// A member of ClimateUDEB alone, with ERF and the efficacy-adjusted ERF prescribed.
+    fn member(component: ClimateUDEB, patch: &rscm_core::model::Patch) -> rscm_core::model::Model {
+        use rscm_core::interpolate::strategies::{InterpolationStrategy, LinearSplineStrategy};
+        use rscm_core::model::ModelBuilder;
+        use rscm_core::spatial::ScalarGrid;
+        use rscm_core::timeseries::{TimeAxis, Timeseries};
+        use std::sync::Arc;
+
+        let axis = Arc::new(TimeAxis::from_values(ndarray::array![2000.0, 2001.0]));
+        let strategy = || InterpolationStrategy::from(LinearSplineStrategy::new(true));
+        let mut collection = rscm_core::timeseries_collection::TimeseriesCollection::new();
+        collection.add_timeseries(
+            ERF.to_string(),
+            Timeseries::new(
+                ndarray::array![[0.7], [0.8]],
+                axis.clone(),
+                ScalarGrid,
+                "W/m^2".to_string(),
+                strategy(),
+            ),
+        );
+        collection.add_four_box_timeseries(
+            EFFICACY_ADJUSTED_ERF.to_string(),
+            GridTimeseries::new(
+                Array2::from_elem((2, 4), 0.75),
+                axis.clone(),
+                FourBoxGrid::magicc_standard(),
+                "W/m^2".to_string(),
+                strategy(),
+            ),
+        );
+        let mut builder = ModelBuilder::new();
+        builder
+            .with_time_axis(axis)
+            .with_component_as("ClimateUDEB", Arc::new(component))
+            .with_prescribed_collection(collection.clone())
+            .with_initial_values(
+                [(SURFACE_AIR_TEMPERATURE_CHANGE.to_string(), 0.0)]
+                    .into_iter()
+                    .collect(),
+            );
+        let template = builder.compile().unwrap();
+        let scenario = template.prepare(collection).unwrap();
+        template.instantiate(&scenario, patch).unwrap()
+    }
+
+    fn first_heat_uptake(model: &rscm_core::model::Model) -> Option<FloatValue> {
+        let data = model.timeseries().get_data(HEAT_UPTAKE).unwrap();
+        data.as_scalar().unwrap().at_scalar(0)
+    }
+
+    #[test]
+    fn initialise_sets_heat_uptake_from_the_first_erf() {
+        for include_regional_forcing in [false, true] {
+            let component = ClimateUDEB::from_parameters(ClimateUDEBParameters {
+                include_regional_forcing,
+                ..ClimateUDEBParameters::default()
+            })
+            .unwrap();
+            let expected = component.initial_heat_uptake(0.7);
+            let model = member(component, &rscm_core::model::Patch::new());
+            assert_eq!(first_heat_uptake(&model), Some(expected));
+        }
+    }
+
+    #[test]
+    fn configured_heat_uptake_wins_over_the_hook() {
+        let mut patch = rscm_core::model::Patch::new();
+        patch.with_initial_value(HEAT_UPTAKE, 0.25);
+        let model = member(default_component(), &patch);
+        assert_eq!(first_heat_uptake(&model), Some(0.25));
     }
 
     #[test]

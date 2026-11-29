@@ -10,7 +10,6 @@ import pytest
 from rscm._lib.magicc import N2OChemistryBuilder
 from rscm.core import TimeAxis
 from rscm.magicc import concentration_driven, emissions_driven, full, model
-from rscm.magicc.prescribed import area_fractions
 from rscm.names import (
     EFFICACY_ADJUSTED_ERF,
     ERF,
@@ -211,17 +210,24 @@ def test_setup_model_uses_rust_forcing_agent_defaults(translated):
     )
 
 
-def test_scalar_agents_start_from_their_prescribed_forcing():
-    boxes = np.array([1.0, 2.0, 3.0, 4.0])
-    first = {"A": np.float64(0.5), "B": boxes, "C": np.array([1.0, 3.0])}
-    agents = [{"variable": v} for v in ("A", "B", "C", "D")]
-
-    assert model._initial_forcing(agents, first, {}) == [
-        [0.5],
-        [float(boxes @ area_fractions())],
-        [2.0],
-        [0.0],
+def test_initial_forcing_of_a_sum_of_agent_goes_to_its_first_variable():
+    agents = [
+        {"variable": "A"},
+        {"variable": "B", "sum_of": ["B1", "B2"], "regional": True},
+        {"variable": "C", "sum_of": ["C1", "C2"], "regional": True},
     ]
+    given = {"A": [0.5], "B": [1.0, 2.0, 3.0, 4.0], "C": [1.0] * 4}
+
+    scalars, grids = model._agent_initial_values(agents, given, declared={"B"})
+
+    assert scalars == {"A": 0.5}
+    assert grids == {
+        "B1": [1.0, 2.0, 3.0, 4.0],
+        "B2": [0.0] * 4,
+        "B": [1.0, 2.0, 3.0, 4.0],
+        "C1": [1.0] * 4,
+        "C2": [0.0] * 4,
+    }
 
 
 def test_setups_differ_only_in_switch_years(translated):
@@ -300,40 +306,54 @@ def _with(config, component, **parameters):
     return {**config, "components": components}
 
 
+def _fgas_agent(config):
+    agents = config["components"]["ForcingAggregation"]["agents"]
+    return next(a for a in agents if a["variable"] == ERF_F_GASES)
+
+
 def _first_bound(config, inputs):
-    """Efficacy-adjusted ERF at the first time bound, and the first-step F-gas ERF."""
+    """First and second rows of the efficacy-adjusted ERF and each F-gas ERF."""
     setup = emissions_driven.setup_model(config, inputs, TimeAxis.from_values(YEARS))
-    fgas = setup.run().timeseries().get_four_box_timeseries_by_name(ERF_F_GASES)
-    first_step = [float(v) for v in fgas.values()[1]]
-    return setup.spec.initial_grid_values[EFFICACY_ADJUSTED_ERF], first_step
+    timeseries = setup.run().timeseries()
+    names = [EFFICACY_ADJUSTED_ERF, ERF_F_GASES, *_fgas_agent(config)["sum_of"]]
+    return {
+        name: np.asarray(timeseries.get_four_box_timeseries_by_name(name).values())[:2]
+        for name in names
+    }
 
 
 def test_fgas_forcing_starts_from_the_first_step(fgas_emitted):
     config, inputs = fgas_emitted
-    actual, first_step = _first_bound(config, inputs)
-    given = {**config, "initial_forcing": {ERF_F_GASES: first_step}}
+    rows = _first_bound(config, inputs)
 
     assert "initial_forcing" not in config
-    assert all(v != 0.0 for v in first_step)
-    assert actual == _first_bound(given, inputs)[0]
+    assert np.all(rows[ERF_F_GASES][0] != 0.0)
+    for name in [ERF_F_GASES, *_fgas_agent(config)["sum_of"]]:
+        np.testing.assert_array_equal(rows[name][0], rows[name][1], err_msg=name)
+    assert np.all(np.isfinite(rows[EFFICACY_ADJUSTED_ERF][0]))
 
 
 def test_first_fgas_forcing_follows_the_forcing_scale(fgas_emitted):
     config, inputs = fgas_emitted
     scaled = _with(config, "HalocarbonChemistry", fgas_forcing_scale=2.0)
 
-    actual, first_step = _first_bound(scaled, inputs)
-    given = {**scaled, "initial_forcing": {ERF_F_GASES: first_step}}
+    actual = _first_bound(scaled, inputs)
 
-    assert actual == _first_bound(given, inputs)[0]
-    assert actual != _first_bound(config, inputs)[0]
+    np.testing.assert_array_equal(actual[ERF_F_GASES][0], actual[ERF_F_GASES][1])
+    first = _first_bound(config, inputs)[EFFICACY_ADJUSTED_ERF][0]
+    assert not np.array_equal(actual[EFFICACY_ADJUSTED_ERF][0], first)
 
 
 def test_given_initial_forcing_overrides_the_first_step(fgas_emitted):
     config, inputs = fgas_emitted
     zero = {**config, "initial_forcing": {ERF_F_GASES: [0.0] * 4}}
 
-    assert _first_bound(zero, inputs)[0] != _first_bound(config, inputs)[0]
+    actual = _first_bound(zero, inputs)
+
+    for name in [ERF_F_GASES, *_fgas_agent(config)["sum_of"]]:
+        np.testing.assert_array_equal(actual[name][0], 0.0, err_msg=name)
+    first = _first_bound(config, inputs)[EFFICACY_ADJUSTED_ERF][0]
+    assert not np.array_equal(actual[EFFICACY_ADJUSTED_ERF][0], first)
 
 
 def test_v8_fgas_split_follows_the_global_pattern(fgas_emitted):
@@ -343,14 +363,13 @@ def test_v8_fgas_split_follows_the_global_pattern(fgas_emitted):
         config["components"]["HalocarbonChemistry"]["fgas_regions"]["regional_pattern"]
     )
 
-    _, first_step = _first_bound(v8, inputs)
-    _, magicc7 = _first_bound(config, inputs)
+    first_bound, first_step = _first_bound(v8, inputs)[ERF_F_GASES]
+    magicc7 = _first_bound(config, inputs)[ERF_F_GASES][1]
 
     assert v8["initial_forcing"] == {ERF_F_GASES: [0.0] * 4}
-    np.testing.assert_allclose(
-        np.asarray(first_step) / pattern, first_step[0] / pattern[0]
-    )
-    assert first_step != magicc7
+    np.testing.assert_array_equal(first_bound, 0.0)
+    np.testing.assert_allclose(first_step / pattern, first_step[0] / pattern[0])
+    assert not np.array_equal(first_step, magicc7)
 
 
 def test_natural_n2o_in_balance_holds_the_starting_concentration(translated):
@@ -489,11 +508,3 @@ def test_initial_forcing_of_an_agent_with_a_run_pattern_is_unsupported(translate
     issues = setup_issues(given, inputs)
 
     assert (IssueKind.UNSUPPORTED, f"initial_forcing.{NITRATE_FOSSIL}") in issues
-
-
-def test_fgas_hook_matches_the_python_first_step(fgas_bits, fgas_emitted):
-    config, inputs = fgas_emitted
-    hook, computed = fgas_bits(config, inputs, TimeAxis.from_values(YEARS))
-
-    assert computed == [hook]
-    assert all(v != 0 for v in hook)

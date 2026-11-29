@@ -45,6 +45,7 @@ use rscm_core::component::{
 };
 use rscm_core::errors::{RSCMError, RSCMResult};
 use rscm_core::forcing::ForcingSubtotals;
+use rscm_core::model::InitialValues;
 use rscm_core::names::{EFFICACY_ADJUSTED_ERF, EQUILIBRIUM_CLIMATE_SENSITIVITY, ERF, ERF_2XCO2};
 use rscm_core::state::{FourBoxSlice, VariableSource};
 use rscm_core::timeseries::{FloatValue, Time};
@@ -772,6 +773,44 @@ impl Component for ForcingAggregation {
         definitions
     }
 
+    fn initialised_variables(&self) -> Vec<String> {
+        vec![ERF.to_string(), EFFICACY_ADJUSTED_ERF.to_string()]
+    }
+
+    /// The first forcing aggregates each agent variable's first value, or zero where it has none.
+    fn initialise(&self, values: &mut InitialValues) -> RSCMResult<()> {
+        let (total, boxes) = {
+            let reader = &*values;
+            let first = self
+                .parameters
+                .agents
+                .iter()
+                .flat_map(|agent| agent_inputs(agent).iter().map(move |name| (agent, name)))
+                .map(|(agent, name)| {
+                    Ok(if agent.regional {
+                        reader.get_grid(name)?.unwrap_or_else(|| vec![0.0; 4])
+                    } else {
+                        vec![reader.get(name)?.unwrap_or(0.0)]
+                    })
+                })
+                .collect::<RSCMResult<Vec<_>>>()?;
+            let lookup = |name: &str, regional: bool, t: Time| -> RSCMResult<Vec<FloatValue>> {
+                if regional {
+                    let window = reader.prescribed_four_box(name)?;
+                    REGIONS
+                        .iter()
+                        .map(|&region| window.interpolate(t, region))
+                        .collect()
+                } else {
+                    Ok(vec![reader.prescribed(name)?.interpolate(t)?])
+                }
+            };
+            self.aggregate(&first, &lookup, reader.time())?
+        };
+        values.set(ERF, total)?;
+        values.set_grid(EFFICACY_ADJUSTED_ERF, boxes.to_vec())
+    }
+
     fn solve_into(
         &self,
         _t_current: Time,
@@ -894,6 +933,95 @@ mod tests {
             ..Default::default()
         })
         .unwrap()
+    }
+
+    fn hooked_agents() -> ForcingAggregation {
+        let mut prescribed = named("p", false);
+        prescribed.harmonisation = Some(Harmonisation {
+            target: 0.5,
+            reference_year: 2002.0,
+            preindustrial_reference_year: 2000.0,
+        });
+        let configured = ForcingAgent {
+            efficacy: 1.5,
+            ..named("c", true)
+        };
+        component(
+            vec![prescribed, configured, named("u", false)],
+            EfficacyMethod::AR6,
+        )
+    }
+
+    /// A member of the component alone: `p` prescribed, `c` configured and `u` with no first value.
+    fn hooked_member(
+        c: ForcingAggregation,
+        patch: &rscm_core::model::Patch,
+    ) -> rscm_core::model::Model {
+        use rscm_core::interpolate::strategies::{InterpolationStrategy, LinearSplineStrategy};
+        use rscm_core::model::ModelBuilder;
+        use rscm_core::spatial::ScalarGrid;
+        use rscm_core::timeseries::{TimeAxis, Timeseries};
+        use std::sync::Arc;
+
+        let axis = Arc::new(TimeAxis::from_values(ndarray::array![
+            2000.0, 2001.0, 2002.0
+        ]));
+        let mut collection = TimeseriesCollection::new();
+        for (name, values) in [("p", [1.0, 2.0, 4.0]), ("u", [FloatValue::NAN, 1.0, 1.0])] {
+            collection.add_timeseries(
+                name.to_string(),
+                Timeseries::new(
+                    ndarray::Array2::from_shape_vec((3, 1), values.to_vec()).unwrap(),
+                    axis.clone(),
+                    ScalarGrid,
+                    "W/m^2".to_string(),
+                    InterpolationStrategy::from(LinearSplineStrategy::new(true)),
+                ),
+            );
+        }
+        let mut builder = ModelBuilder::new();
+        builder
+            .with_time_axis(axis)
+            .with_component_as("ForcingAggregation", Arc::new(c))
+            .with_prescribed_collection(collection.clone())
+            .with_initial_grid_values(
+                [("c".to_string(), vec![0.1, 0.2, 0.3, 0.4])]
+                    .into_iter()
+                    .collect(),
+            );
+        let template = builder.compile().unwrap();
+        let scenario = template.prepare(collection).unwrap();
+        template.instantiate(&scenario, patch).unwrap()
+    }
+
+    fn first_boxes(model: &rscm_core::model::Model, name: &str) -> Vec<FloatValue> {
+        let data = model.timeseries().get_data(name).unwrap();
+        data.as_four_box().unwrap().at_time_index(0).unwrap()
+    }
+
+    #[test]
+    fn initialise_aggregates_first_values() {
+        let model = hooked_member(hooked_agents(), &rscm_core::model::Patch::new());
+        let rising = |name: &str, _: bool, t: Time| -> RSCMResult<Vec<FloatValue>> {
+            assert_eq!(name, "p");
+            Ok(vec![[1.0, 2.0, 4.0][(t - 2000.0) as usize]])
+        };
+        let values = [vec![1.0], vec![0.1, 0.2, 0.3, 0.4], vec![0.0]];
+        let (total, boxes) = hooked_agents().aggregate(&values, &rising, 2000.0).unwrap();
+        let erf = model.timeseries().get_data(ERF).unwrap();
+        assert_eq!(erf.as_scalar().unwrap().at_scalar(0), Some(total));
+        assert_eq!(first_boxes(&model, EFFICACY_ADJUSTED_ERF), boxes.to_vec());
+    }
+
+    #[test]
+    fn configured_efficacy_adjusted_forcing_wins_over_the_hook() {
+        let mut patch = rscm_core::model::Patch::new();
+        patch.with_initial_grid_values(EFFICACY_ADJUSTED_ERF, vec![0.5, 0.6, 0.7, 0.8]);
+        let model = hooked_member(hooked_agents(), &patch);
+        assert_eq!(
+            first_boxes(&model, EFFICACY_ADJUSTED_ERF),
+            vec![0.5, 0.6, 0.7, 0.8]
+        );
     }
 
     #[test]
