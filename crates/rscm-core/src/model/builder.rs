@@ -552,6 +552,17 @@ impl ModelBuilder {
         None
     }
 
+    /// The component labelled `label`.
+    pub(crate) fn labelled(&self, label: &str) -> RSCMResult<&C> {
+        let index = self.labels.iter().position(|l| l == label).ok_or_else(|| {
+            RSCMError::Error(format!(
+                "No component is labelled '{label}', the labels are {}",
+                self.labels.join(", ")
+            ))
+        })?;
+        Ok(&self.components[index])
+    }
+
     /// Supply prescribed data for a variable, on any grid, replacing any earlier data for it.
     ///
     /// [`Self::build`] fails if no component reads the variable or a component produces it.

@@ -493,3 +493,48 @@ impl PyPythonComponent {
         component_repr("PythonComponent", &self.0.name, self.0.as_ref())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::PythonComponent;
+    use crate::model::{ModelBuilder, Parameter, ParameterKind, ParameterSpace};
+    use crate::timeseries::TimeAxis;
+    use numpy::ndarray::Array;
+    use pyo3::prelude::*;
+    use pyo3::types::PyModule;
+    use std::ffi::CString;
+    use std::sync::Arc;
+
+    #[test]
+    fn parameters_targeting_a_python_component_error() {
+        Python::initialize();
+        let component = Python::attach(|py| {
+            let code =
+                CString::new("class Quiet:\n    def definitions(self):\n        return []\n")
+                    .unwrap();
+            let module = PyModule::from_code(py, &code, c"quiet.py", c"quiet").unwrap();
+            let instance = module.getattr("Quiet").unwrap().call0().unwrap();
+            PythonComponent::new(py, instance.unbind()).unwrap()
+        });
+        let mut builder = ModelBuilder::new();
+        builder
+            .with_time_axis(Arc::new(TimeAxis::from_values(Array::range(
+                2000.0, 2003.0, 1.0,
+            ))))
+            .with_component_as("Quiet", Arc::new(component));
+        let template = builder.compile().unwrap();
+        let mut space = ParameterSpace::new();
+        space.with_parameter(
+            Parameter::new("rate", ParameterKind::Value, 1.0).with_target("Quiet", "/state"),
+        );
+
+        let err = template
+            .patch(&space, &[("rate", 2.0)])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("'rate'") && err.contains("Python component"),
+            "{err}"
+        );
+    }
+}

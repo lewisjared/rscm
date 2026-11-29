@@ -18,6 +18,7 @@ use crate::timeseries::{FloatValue, TimeAxis};
 use crate::timeseries_collection::{TimeseriesCollection, TimeseriesData, TimeseriesItem};
 
 use super::builder::{component_type, InitialValue, ModelBuilder, RegionValues};
+use super::parameters::ParameterSpace;
 use super::plan::StepPlan;
 use super::record::{Load, Record};
 use super::runtime::Model;
@@ -231,6 +232,11 @@ impl Patch {
         self
     }
 
+    /// The replacement for the component labelled `label`, if the patch has one.
+    pub fn component(&self, label: &str) -> Option<&C> {
+        self.components.get(label)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.components.is_empty() && self.initial_values.is_empty()
     }
@@ -328,6 +334,20 @@ impl Template {
             builder: Arc::new(builder),
             warnings,
         })
+    }
+
+    /// A patch replacing each component `values` changes, with every target of each parameter set.
+    ///
+    /// Fails, naming the parameter, for an unknown name, a kind other than [`Value`](super::ParameterKind::Value),
+    /// a parameter with no targets, a pointer that does not resolve or holds no number,
+    /// a value that is not an integer for an integer field, or a Python component.
+    /// A rebuilt component is deserialised, so a constructor's checks of its parameters do not run.
+    pub fn patch(
+        &self,
+        space: &ParameterSpace,
+        values: &[(&str, FloatValue)],
+    ) -> RSCMResult<Patch> {
+        super::parameters::patch(&self.builder, space, values)
     }
 
     /// Make a model at its first step from `scenario`, with `patch` applied.
