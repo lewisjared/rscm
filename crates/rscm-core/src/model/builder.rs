@@ -17,12 +17,14 @@ use petgraph::visit::EdgeRef;
 use petgraph::Graph;
 use pyo3::pyclass;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::plan::{resolve, Decisions};
 use super::runtime::Model;
 use super::storage::{resolve_storage, Storage};
+use super::template::{PrescribedLayout, Template};
 use super::types::{CGraph, ResolvedVariable, C};
 use super::validation::resolve_timeseries_types;
 
@@ -50,13 +52,13 @@ pub(crate) enum RegionValues {
 /// An initial value and, when not given in the stored unit, its unit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct InitialValue {
-    values: RegionValues,
-    unit: Option<String>,
+    pub(super) values: RegionValues,
+    pub(super) unit: Option<String>,
 }
 
 impl InitialValue {
     /// One value per region of `grid`, converted into `storage_unit`.
-    fn resolve(
+    pub(super) fn resolve(
         &self,
         name: &str,
         storage_unit: &str,
@@ -99,6 +101,9 @@ pub struct ModelBuilder {
     /// Label of each component, aligned with `components`.
     labels: Vec<String>,
     pub(crate) prescribed_variables: TimeseriesCollection,
+    /// The layout to compile against in place of the prescribed data's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prescribed_layout: Option<PrescribedLayout>,
     /// Names given to `with_prescribed_variable`, which must be read by the model.
     explicit_prescribed: BTreeSet<String>,
     initial_values: HashMap<String, InitialValue>,
@@ -147,6 +152,7 @@ impl ModelBuilder {
             labels: vec![],
             initial_values: HashMap::new(),
             prescribed_variables: TimeseriesCollection::new(),
+            prescribed_layout: None,
             explicit_prescribed: BTreeSet::new(),
             time_axis: None,
             schema: None,
@@ -290,11 +296,12 @@ impl ModelBuilder {
     /// Check that every input without a producer has prescribed data or an initial value.
     fn check_prescribed_supplied(
         &self,
+        layout: &PrescribedLayout,
         names: &[String],
         component_defs: &[(Vec<VariableDefinition>, Vec<VariableDefinition>)],
     ) -> RSCMResult<()> {
         let missing: Vec<(String, Vec<String>)> = self
-            .collect_prescribed_inputs(names, component_defs)
+            .collect_prescribed_inputs(layout, names, component_defs)
             .into_iter()
             .filter(|input| !input.supplied)
             .map(|input| (input.definition.name, input.consumers))
@@ -316,11 +323,12 @@ impl ModelBuilder {
             .iter()
             .map(|component| reads_and_writes(&component.definitions()))
             .collect();
-        self.collect_prescribed_inputs(&self.labels, &component_defs)
+        self.collect_prescribed_inputs(&self.layout(), &self.labels, &component_defs)
     }
 
     fn collect_prescribed_inputs(
         &self,
+        layout: &PrescribedLayout,
         names: &[String],
         component_defs: &[(Vec<VariableDefinition>, Vec<VariableDefinition>)],
     ) -> Vec<PrescribedInput> {
@@ -347,8 +355,7 @@ impl ModelBuilder {
         inputs
             .into_iter()
             .map(|(name, (definition, consumers))| PrescribedInput {
-                supplied: self.prescribed_variables.get_data(&name).is_some()
-                    || self.initial_values.contains_key(&name),
+                supplied: layout.contains(&name) || self.initial_values.contains_key(&name),
                 definition,
                 consumers: consumers.into_iter().collect(),
             })
@@ -376,7 +383,7 @@ impl ModelBuilder {
     }
 
     /// Create a FourBoxGrid using custom weights if configured, otherwise use defaults.
-    fn create_four_box_grid(&self) -> crate::spatial::FourBoxGrid {
+    pub(super) fn create_four_box_grid(&self) -> crate::spatial::FourBoxGrid {
         use crate::spatial::FourBoxGrid;
         match self.grid_weights.get(&GridType::FourBox) {
             Some(weights) => {
@@ -391,7 +398,7 @@ impl ModelBuilder {
     }
 
     /// Create a HemisphericGrid using custom weights if configured, otherwise use defaults.
-    fn create_hemispheric_grid(&self) -> crate::spatial::HemisphericGrid {
+    pub(super) fn create_hemispheric_grid(&self) -> crate::spatial::HemisphericGrid {
         use crate::spatial::HemisphericGrid;
         match self.grid_weights.get(&GridType::Hemispheric) {
             Some(weights) => {
@@ -451,8 +458,8 @@ impl ModelBuilder {
         Ok(copy)
     }
 
-    /// Replace the component labelled `label` with another of the same type.
-    pub(crate) fn replace_component(&mut self, label: &str, component: C) -> RSCMResult<()> {
+    /// Replace the component labelled `label` with another of the same type, returning its index.
+    pub(crate) fn replace_component(&mut self, label: &str, component: C) -> RSCMResult<usize> {
         let index = self.labels.iter().position(|l| l == label).ok_or_else(|| {
             RSCMError::Error(format!(
                 "No component is labelled '{label}', the labels are {}",
@@ -469,7 +476,7 @@ impl ModelBuilder {
             )));
         }
         self.components[index] = component;
-        Ok(())
+        Ok(index)
     }
 
     /// Supply prescribed data for a variable, on any grid, replacing any earlier data for it.
@@ -486,6 +493,30 @@ impl ModelBuilder {
             .set_data(name.to_string(), timeseries);
         self.explicit_prescribed.insert(name.to_string());
         self
+    }
+
+    /// Declare the name, unit and grid of each prescribed variable without supplying its data.
+    ///
+    /// [`Self::compile`] uses this layout in place of the prescribed data's,
+    /// and [`Template::prepare`] fails for data that does not match it.
+    pub fn with_prescribed_layout(&mut self, layout: PrescribedLayout) -> &mut Self {
+        self.prescribed_layout = Some(layout);
+        self
+    }
+
+    /// The declared prescribed layout, or the prescribed data's when none is declared.
+    pub(super) fn layout(&self) -> Cow<'_, PrescribedLayout> {
+        match &self.prescribed_layout {
+            Some(layout) => Cow::Borrowed(layout),
+            None => Cow::Owned(PrescribedLayout::of(&self.prescribed_variables)),
+        }
+    }
+
+    /// A copy without prescribed data, the builder a [`Template`] keeps.
+    pub(super) fn without_prescribed_data(&self) -> ModelBuilder {
+        let mut copy = self.clone();
+        copy.prescribed_variables = TimeseriesCollection::new();
+        copy
     }
 
     /// Supply prescribed data from a collection, replacing any earlier data for the same variables.
@@ -608,7 +639,7 @@ impl ModelBuilder {
     ///
     /// Returns an error if the data's unit cannot be converted into `unit`.
     /// Pushes a warning onto `warnings` if the data has to be extrapolated to cover the axis.
-    fn prescribed_in_unit<G: SpatialGrid>(
+    pub(super) fn prescribed_in_unit<G: SpatialGrid>(
         name: &str,
         ts: &GridTimeseries<FloatValue, G>,
         unit: &str,
@@ -659,6 +690,17 @@ impl ModelBuilder {
 
     /// Like [`Self::build`], but also returns warnings, such as prescribed data that had to be extrapolated.
     pub fn build_with_warnings(&self) -> RSCMResult<(Model, Vec<String>)> {
+        let template = self.compile()?;
+        let scenario = template.prepare(self.prescribed_variables.clone())?;
+        let model = template.instantiate(&scenario, &Default::default())?;
+        Ok((model, scenario.warnings().to_vec()))
+    }
+
+    /// Plan the model once, for [`Template::instantiate`] to make many members from.
+    ///
+    /// Does everything [`Self::build`] does except store prescribed data,
+    /// of which it uses only the layout, or the one given to [`Self::with_prescribed_layout`].
+    pub fn compile(&self) -> RSCMResult<Template> {
         use crate::spatial::ScalarRegion;
 
         let time_axis = self.time_axis.clone().ok_or(RSCMError::MissingTimeAxis)?;
@@ -669,7 +711,7 @@ impl ModelBuilder {
         if self.components.is_empty() && !has_aggregates {
             return Err(RSCMError::NoComponents);
         }
-        let mut warnings = Vec::new();
+        let layout = self.layout().into_owned();
 
         // todo: refactor once this is more stable
         let mut graph: CGraph = Graph::new();
@@ -771,12 +813,7 @@ impl ModelBuilder {
             mut definitions,
             read_units,
             grids,
-        } = resolve_storage(
-            self.schema.as_ref(),
-            names,
-            &component_defs,
-            &self.prescribed_variables,
-        )?;
+        } = resolve_storage(self.schema.as_ref(), names, &component_defs, &layout)?;
 
         if let Some(schema) = &self.schema {
             // Add a component for each aggregate definition
@@ -866,7 +903,7 @@ impl ModelBuilder {
         }
 
         if !self.missing_prescribed_allowed {
-            self.check_prescribed_supplied(names, &component_defs)?;
+            self.check_prescribed_supplied(&layout, names, &component_defs)?;
         }
 
         // Create the timeseries collection using the information from the components
@@ -883,12 +920,6 @@ impl ModelBuilder {
 
             let storage_grid = definition.grid;
 
-            // Try to populate from: (1) prescribed data, (2) initial value, (3) empty
-            let prescribed_data = if prescribed.contains(&name) {
-                self.prescribed_variables.get_data(&name)
-            } else {
-                None
-            };
             let storage_unit = definition.unit.as_str();
             let initial = self
                 .initial_values
@@ -897,74 +928,39 @@ impl ModelBuilder {
                 .transpose()?;
             match storage_grid {
                 GridType::Scalar => {
-                    if let Some(TimeseriesData::Scalar(ts)) = prescribed_data {
-                        let ts = Self::prescribed_in_unit(
-                            &name,
-                            ts,
-                            storage_unit,
-                            &time_axis,
-                            &mut warnings,
-                        )?;
-                        collection.add_timeseries(name, ts);
-                    } else {
-                        let mut ts = Timeseries::new_empty_scalar(
-                            time_axis.clone(),
-                            storage_unit.to_string(),
-                            interp.clone(),
-                        );
-                        if let Some(values) = &initial {
-                            ts.set(0, ScalarRegion::Global, values[0]);
-                        }
-                        collection.add_timeseries(name, ts);
+                    let mut ts = Timeseries::new_empty_scalar(
+                        time_axis.clone(),
+                        storage_unit.to_string(),
+                        interp,
+                    );
+                    if let Some(values) = &initial {
+                        ts.set(0, ScalarRegion::Global, values[0]);
                     }
+                    collection.add_timeseries(name, ts);
                 }
                 GridType::FourBox => {
-                    if let Some(TimeseriesData::FourBox(ts)) = prescribed_data {
-                        let ts = Self::prescribed_in_unit(
-                            &name,
-                            ts,
-                            storage_unit,
-                            &time_axis,
-                            &mut warnings,
-                        )?
-                        .with_grid(self.create_four_box_grid());
-                        collection.add_four_box_timeseries(name, ts);
-                    } else {
-                        let mut ts = GridTimeseries::new_empty(
-                            time_axis.clone(),
-                            self.create_four_box_grid(),
-                            storage_unit.to_string(),
-                            interp.clone(),
-                        );
-                        if let Some(values) = &initial {
-                            ts.set_all(0, values);
-                        }
-                        collection.add_four_box_timeseries(name, ts);
+                    let mut ts = GridTimeseries::new_empty(
+                        time_axis.clone(),
+                        self.create_four_box_grid(),
+                        storage_unit.to_string(),
+                        interp,
+                    );
+                    if let Some(values) = &initial {
+                        ts.set_all(0, values);
                     }
+                    collection.add_four_box_timeseries(name, ts);
                 }
                 GridType::Hemispheric => {
-                    if let Some(TimeseriesData::Hemispheric(ts)) = prescribed_data {
-                        let ts = Self::prescribed_in_unit(
-                            &name,
-                            ts,
-                            storage_unit,
-                            &time_axis,
-                            &mut warnings,
-                        )?
-                        .with_grid(self.create_hemispheric_grid());
-                        collection.add_hemispheric_timeseries(name, ts);
-                    } else {
-                        let mut ts = GridTimeseries::new_empty(
-                            time_axis.clone(),
-                            self.create_hemispheric_grid(),
-                            storage_unit.to_string(),
-                            interp.clone(),
-                        );
-                        if let Some(values) = &initial {
-                            ts.set_all(0, values);
-                        }
-                        collection.add_hemispheric_timeseries(name, ts);
+                    let mut ts = GridTimeseries::new_empty(
+                        time_axis.clone(),
+                        self.create_hemispheric_grid(),
+                        storage_unit.to_string(),
+                        interp,
+                    );
+                    if let Some(values) = &initial {
+                        ts.set_all(0, values);
                     }
+                    collection.add_hemispheric_timeseries(name, ts);
                 }
             }
         }
@@ -980,14 +976,16 @@ impl ModelBuilder {
             timeseries_types: &timeseries_types,
             grid_weights: &self.grid_weights,
         })?;
-        let model = Model::from_plan(
-            graph,
-            collection,
+        Ok(Template::new(
+            self.without_prescribed_data(),
+            layout,
             time_axis,
+            graph,
+            nodes,
+            collection,
+            prescribed,
             step_plan,
-            Arc::new(self.clone()),
-        );
-        Ok((model, warnings))
+        ))
     }
 
     /// Check that every initial value names a model variable,

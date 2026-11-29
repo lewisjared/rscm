@@ -40,6 +40,8 @@ mod step_plan;
 #[cfg(test)]
 mod storage_rule;
 #[cfg(test)]
+mod template;
+#[cfg(test)]
 mod timeseries_types;
 #[cfg(test)]
 mod unit_storage;

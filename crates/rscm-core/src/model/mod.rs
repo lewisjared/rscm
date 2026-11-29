@@ -21,6 +21,7 @@ mod record;
 mod runtime;
 mod state_extraction;
 mod storage;
+mod template;
 mod transformations;
 mod types;
 mod validation;
@@ -39,4 +40,5 @@ pub use plan::{
 pub use record::{Branch, Record, RECORD_FORMAT};
 pub use runtime::Model;
 pub use state_extraction::extract_state;
+pub use template::{Patch, PrescribedLayout, PrescribedVariable, Scenario, Template};
 pub use types::TransformDirection;

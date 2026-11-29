@@ -1,0 +1,330 @@
+//! Templates: compile once, prepare a scenario, instantiate patched members.
+
+use crate::component::{
+    downcast_state, Component, ComponentState, InputState, OutputState, VariableDefinition,
+    VariableRole,
+};
+use crate::errors::RSCMResult;
+use crate::interpolate::strategies::{InterpolationStrategy, PreviousStrategy};
+use crate::model::{Model, ModelBuilder, Patch};
+use crate::spatial::ScalarGrid;
+use crate::state::{FourBoxSlice, StateValue};
+use crate::timeseries::{FloatValue, Time, TimeAxis, Timeseries};
+use crate::timeseries_collection::{TimeseriesCollection, TimeseriesData};
+use numpy::ndarray::{Array, Array1, Axis};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+#[derive(Debug, Serialize, Deserialize)]
+struct PileCalls(usize);
+
+#[typetag::serde]
+impl ComponentState for PileCalls {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// Adds `rate` times the emissions and its call count to its stock each step.
+#[derive(Debug, Serialize, Deserialize)]
+struct Pile {
+    rate: FloatValue,
+    unit: String,
+}
+
+#[typetag::serde]
+impl Component for Pile {
+    fn definitions(&self) -> Vec<VariableDefinition> {
+        vec![
+            VariableDefinition::scalar_input("Emissions", "GtC / yr"),
+            VariableDefinition::new("Stock", &self.unit, VariableRole::State),
+        ]
+    }
+
+    fn create_initial_state(&self) -> Box<dyn ComponentState> {
+        Box::new(PileCalls(0))
+    }
+
+    fn check_state(&self, state: &dyn ComponentState) -> RSCMResult<()> {
+        downcast_state::<PileCalls>(state).map(|_| ())
+    }
+
+    fn solve(&self, _: Time, _: Time, _: &InputState) -> RSCMResult<OutputState> {
+        unreachable!("solved with state")
+    }
+
+    fn solve_with_state(
+        &self,
+        _: Time,
+        _: Time,
+        input_state: &InputState,
+        internal_state: &mut dyn ComponentState,
+    ) -> RSCMResult<OutputState> {
+        let calls = internal_state
+            .as_any_mut()
+            .downcast_mut::<PileCalls>()
+            .unwrap();
+        calls.0 += 1;
+        let stock = input_state.get_scalar_window("Stock").get()
+            + self.rate * input_state.get_scalar_window("Emissions").get()
+            + calls.0 as FloatValue;
+        Ok(HashMap::from([("Stock".into(), StateValue::Scalar(stock))]))
+    }
+}
+
+/// Warms each box of a four-box state by `gain` times the stock.
+#[derive(Debug, Serialize, Deserialize)]
+struct Warm {
+    gain: FloatValue,
+}
+
+#[typetag::serde]
+impl Component for Warm {
+    fn definitions(&self) -> Vec<VariableDefinition> {
+        vec![
+            VariableDefinition::scalar_input("Stock", "GtC"),
+            VariableDefinition::four_box_state("Heat", "K"),
+        ]
+    }
+
+    fn solve(&self, _: Time, _: Time, input_state: &InputState) -> RSCMResult<OutputState> {
+        let stock = input_state.get_scalar_window("Stock").get();
+        let heat = input_state.get_four_box_window("Heat").get_all();
+        let next: [FloatValue; 4] = std::array::from_fn(|i| heat[i] + self.gain * stock);
+        Ok(HashMap::from([(
+            "Heat".into(),
+            StateValue::FourBox(FourBoxSlice::from_array(next)),
+        )]))
+    }
+}
+
+fn time_axis() -> Arc<TimeAxis> {
+    Arc::new(TimeAxis::from_values(Array::range(2000.0, 2010.0, 1.0)))
+}
+
+fn emissions(unit: &str) -> Timeseries<FloatValue> {
+    let values: Vec<FloatValue> = (0..10).map(|i| i as FloatValue * 0.5).collect();
+    Timeseries::new(
+        Array1::from(values).insert_axis(Axis(1)),
+        time_axis(),
+        ScalarGrid,
+        unit.to_string(),
+        InterpolationStrategy::from(PreviousStrategy::new(true)),
+    )
+}
+
+fn scenario_data(unit: &str) -> TimeseriesCollection {
+    let mut collection = TimeseriesCollection::new();
+    collection.add_timeseries("Emissions".into(), emissions(unit));
+    collection
+}
+
+fn builder(rate: FloatValue, stock: FloatValue, heat: Vec<FloatValue>) -> ModelBuilder {
+    let mut builder = ModelBuilder::new();
+    builder
+        .with_time_axis(time_axis())
+        .with_component_as(
+            "Fast",
+            Arc::new(Pile {
+                rate,
+                unit: "GtC".into(),
+            }),
+        )
+        .with_component(Arc::new(Warm { gain: 0.25 }))
+        .with_prescribed_collection(scenario_data("GtC / yr"))
+        .with_initial_values(HashMap::from([("Stock".to_string(), stock)]))
+        .with_initial_grid_values(HashMap::from([("Heat".to_string(), heat)]));
+    builder
+}
+
+fn base() -> ModelBuilder {
+    builder(2.0, 1.0, vec![0.0; 4])
+}
+
+/// The bits of every stored value, by variable.
+fn bits(model: &Model) -> Vec<(String, Vec<u64>)> {
+    model
+        .timeseries()
+        .iter()
+        .map(|item| {
+            let values = match &item.data {
+                TimeseriesData::Scalar(ts) => ts.values().to_owned(),
+                TimeseriesData::FourBox(ts) => ts.values().to_owned(),
+                TimeseriesData::Hemispheric(ts) => ts.values().to_owned(),
+            };
+            (
+                item.name.clone(),
+                values.iter().map(|v| v.to_bits()).collect(),
+            )
+        })
+        .collect()
+}
+
+fn run(mut model: Model) -> Vec<(String, Vec<u64>)> {
+    model.run();
+    bits(&model)
+}
+
+#[test]
+fn members_match_their_patched_builders_bitwise() {
+    let template = base().compile().unwrap();
+    let scenario = template.prepare(scenario_data("GtC / yr")).unwrap();
+
+    let mut faster = Patch::new();
+    faster
+        .with_component(
+            "Fast",
+            Arc::new(Pile {
+                rate: 3.0,
+                unit: "GtC".into(),
+            }),
+        )
+        .with_initial_value("Stock", 5.0);
+    let mut warmer = Patch::new();
+    warmer.with_initial_grid_values("Heat", vec![1.0, 2.0, 3.0, 4.0]);
+
+    let built_faster = run(builder(3.0, 5.0, vec![0.0; 4]).build().unwrap());
+    let built_warmer = run(builder(2.0, 1.0, vec![1.0, 2.0, 3.0, 4.0]).build().unwrap());
+    assert_ne!(built_faster, built_warmer);
+    assert_eq!(
+        run(template.instantiate(&scenario, &faster).unwrap()),
+        built_faster
+    );
+    assert_eq!(
+        run(template.instantiate(&scenario, &warmer).unwrap()),
+        built_warmer
+    );
+    assert_eq!(
+        run(template.instantiate(&scenario, &Patch::new()).unwrap()),
+        run(base().build().unwrap())
+    );
+}
+
+#[test]
+fn a_replacement_with_other_definitions_errors() {
+    let template = base().compile().unwrap();
+    let scenario = template.prepare(scenario_data("GtC / yr")).unwrap();
+    let mut patch = Patch::new();
+    patch.with_component(
+        "Fast",
+        Arc::new(Pile {
+            rate: 2.0,
+            unit: "MtC".into(),
+        }),
+    );
+    let err = template
+        .instantiate(&scenario, &patch)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("'Fast'") && err.contains("'Stock'"), "{err}");
+}
+
+#[test]
+fn a_replacement_of_another_type_errors() {
+    let template = base().compile().unwrap();
+    let scenario = template.prepare(scenario_data("GtC / yr")).unwrap();
+    let mut patch = Patch::new();
+    patch.with_component("Fast", Arc::new(Warm { gain: 1.0 }));
+    let err = template
+        .instantiate(&scenario, &patch)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("'Fast'"), "{err}");
+}
+
+#[test]
+fn a_patched_initial_value_for_an_unknown_variable_errors() {
+    let template = base().compile().unwrap();
+    let scenario = template.prepare(scenario_data("GtC / yr")).unwrap();
+    let mut patch = Patch::new();
+    patch.with_initial_value("Stok", 1.0);
+    let err = template
+        .instantiate(&scenario, &patch)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Stok") && err.contains("Stock"), "{err}");
+}
+
+#[test]
+fn a_scenario_missing_a_variable_errors_at_prepare() {
+    let template = base().compile().unwrap();
+    let err = template
+        .prepare(TimeseriesCollection::new())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("'Emissions' is missing"), "{err}");
+}
+
+#[test]
+fn a_scenario_in_another_unit_errors_at_prepare() {
+    let template = base().compile().unwrap();
+    let err = template
+        .prepare(scenario_data("MtC / yr"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("'Emissions'") && err.contains("MtC / yr"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_scenario_from_another_template_errors_at_instantiate() {
+    let template = base().compile().unwrap();
+    let other = base().compile().unwrap();
+    let scenario = other.prepare(scenario_data("GtC / yr")).unwrap();
+    let err = template
+        .instantiate(&scenario, &Patch::new())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("another template"), "{err}");
+}
+
+#[test]
+fn a_declared_layout_compiles_without_data() {
+    let mut layout = crate::model::PrescribedLayout::new();
+    layout.with_variable("Emissions", "GtC / yr", crate::component::GridType::Scalar);
+    let mut without_data = base();
+    without_data.prescribed_variables = TimeseriesCollection::new();
+    without_data.with_prescribed_layout(layout);
+
+    let template = without_data.compile().unwrap();
+    let scenario = template.prepare(scenario_data("GtC / yr")).unwrap();
+    assert_eq!(
+        run(template.instantiate(&scenario, &Patch::new()).unwrap()),
+        run(base().build().unwrap())
+    );
+}
+
+#[test]
+fn a_member_checkpoint_restores_and_runs_on_bitwise() {
+    let template = base().compile().unwrap();
+    let scenario = template.prepare(scenario_data("GtC / yr")).unwrap();
+    let mut patch = Patch::new();
+    patch
+        .with_component(
+            "Fast",
+            Arc::new(Pile {
+                rate: 3.0,
+                unit: "GtC".into(),
+            }),
+        )
+        .with_initial_grid_values("Heat", vec![1.0, 2.0, 3.0, 4.0]);
+
+    let through = run(template.instantiate(&scenario, &patch).unwrap());
+
+    let mut member = template.instantiate(&scenario, &patch).unwrap();
+    for _ in 0..4 {
+        member.step();
+    }
+    let json = member.checkpoint().unwrap().to_json().unwrap();
+    let record = crate::model::Record::from_json(&json).unwrap();
+    let mut restored = Model::restore(&record).unwrap();
+    assert_eq!(restored.time_index(), 4);
+    restored.run();
+    assert_eq!(bits(&restored), through);
+}

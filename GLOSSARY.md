@@ -215,6 +215,10 @@ A spec compiled on a time axis: coupled and checked, with empty storage and no p
 Every member made from it shares it read-only.
 _Avoid_: Compiled model, prototype, blank model, model setup (for a template)
 
+**Prescribed layout**:
+The name, unit and grid of each prescribed variable, which is all compiling needs of the data.
+_Avoid_: Prescribed schema, input shape
+
 **Scenario**:
 In code, `Scenario` is prescribed data checked and placed on one template's time axis,
 and it works only with that template.
