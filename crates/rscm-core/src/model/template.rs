@@ -152,12 +152,17 @@ struct Member {
 impl Member {
     /// Apply this and `scenario` to a graph and storage at their template's first step.
     fn fill(&self, scenario: &Scenario, graph: &mut CGraph, collection: &mut TimeseriesCollection) {
-        for (node, component) in &self.components {
-            graph[*node] = component.clone();
-        }
         let items = collection.items_mut();
         for (slot, series) in &scenario.series {
             items[*slot] = series.clone();
+        }
+        self.apply(graph, collection);
+    }
+
+    /// Apply the replacement components and first values, over storage already holding the scenario.
+    fn apply(&self, graph: &mut CGraph, collection: &mut TimeseriesCollection) {
+        for (node, component) in &self.components {
+            graph[*node] = component.clone();
         }
         for (slot, values) in &self.first_values {
             set_first(collection.data_mut(*slot), values);
@@ -330,7 +335,7 @@ impl Template {
 
     /// Return `graph` and `collection`, made from this template, to its first step for `scenario`.
     ///
-    /// Storage no clone of the template shares has its values copied back in place.
+    /// Storage nothing else shares has the template's or scenario's values copied back in place.
     pub(super) fn reset(
         &self,
         scenario: &Scenario,
@@ -342,22 +347,20 @@ impl Template {
         for node in graph.node_indices() {
             graph[node] = self.graph[node].clone();
         }
-        for (item, initial) in collection
-            .items_mut()
-            .iter_mut()
-            .zip(self.collection.items())
-        {
-            if Arc::ptr_eq(item, initial) {
+        let mut sources: Vec<&Arc<TimeseriesItem>> = self.collection.items().iter().collect();
+        for (slot, series) in &scenario.series {
+            sources[*slot] = series;
+        }
+        for (item, source) in collection.items_mut().iter_mut().zip(sources) {
+            if Arc::ptr_eq(item, source) {
                 continue;
             }
             match Arc::get_mut(item) {
-                Some(owned) => owned
-                    .data
-                    .copy_steps_from(&initial.data, initial.data.len()),
-                None => *item = initial.clone(),
+                Some(owned) => owned.data.copy_steps_from(&source.data, source.data.len()),
+                None => *item = source.clone(),
             }
         }
-        member.fill(scenario, graph, collection);
+        member.apply(graph, collection);
         Ok(member.builder)
     }
 

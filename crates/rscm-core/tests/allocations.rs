@@ -7,12 +7,16 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use numpy::ndarray::Array;
-use rscm_core::component::GridType;
+use rscm_core::component::{
+    Component, GridType, InputState, OutputState, VariableDefinition, VariableRole,
+};
+use rscm_core::errors::RSCMResult;
 use rscm_core::interpolate::strategies::{InterpolationStrategy, PreviousStrategy};
 use rscm_core::model::{Model, ModelBuilder, Patch, Scenario, Template};
 use rscm_core::schema::{AggregateComponent, AggregateOp};
 use rscm_core::spatial::ScalarGrid;
-use rscm_core::timeseries::{TimeAxis, Timeseries};
+use rscm_core::state::StateValue;
+use rscm_core::timeseries::{Time, TimeAxis, Timeseries};
 use rscm_core::timeseries_collection::TimeseriesCollection;
 
 thread_local! {
@@ -62,20 +66,23 @@ const STEPS: usize = 1000;
 /// The bytes of one scalar series, far larger than any allocation that is not storage.
 const SERIES_BYTES: usize = STEPS * std::mem::size_of::<f64>();
 
+fn series(time_axis: &Arc<TimeAxis>, value: f64, unit: &str) -> Timeseries<f64> {
+    Timeseries::new(
+        Array::from_elem((STEPS, 1), value),
+        time_axis.clone(),
+        ScalarGrid,
+        unit.to_string(),
+        InterpolationStrategy::from(PreviousStrategy::new(true)),
+    )
+}
+
 /// A model summing `n` prescribed emissions into one modelled total.
 fn compiled(n: usize) -> (Template, Scenario) {
     let time_axis = Arc::new(TimeAxis::from_values(Array::range(0.0, STEPS as f64, 1.0)));
     let names: Vec<String> = (0..n).map(|i| format!("Emissions|X{i:03}")).collect();
     let mut data = TimeseriesCollection::new();
     for (i, name) in names.iter().enumerate() {
-        let series = Timeseries::new(
-            Array::from_elem((STEPS, 1), i as f64),
-            time_axis.clone(),
-            ScalarGrid,
-            "Mt X / yr".to_string(),
-            InterpolationStrategy::from(PreviousStrategy::new(true)),
-        );
-        data.add_timeseries(name.clone(), series);
+        data.add_timeseries(name.clone(), series(&time_axis, i as f64, "Mt X / yr"));
     }
     let mut builder = ModelBuilder::new();
     builder
@@ -134,4 +141,66 @@ fn reset_reuses_the_storage_of_modelled_variables() {
         largest < SERIES_BYTES,
         "a run after a reset allocated {largest} bytes"
     );
+}
+
+/// Adds one to its stock each step.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct Accumulate;
+
+#[typetag::serde]
+impl Component for Accumulate {
+    fn definitions(&self) -> Vec<VariableDefinition> {
+        vec![VariableDefinition::new(
+            "Stock",
+            "Mt X",
+            VariableRole::State,
+        )]
+    }
+
+    fn solve(&self, _: Time, _: Time, input_state: &InputState) -> RSCMResult<OutputState> {
+        let stock = input_state.get_scalar_window("Stock").get() + 1.0;
+        Ok(OutputState::from([(
+            "Stock".into(),
+            StateValue::Scalar(stock),
+        )]))
+    }
+}
+
+#[test]
+fn reset_reuses_the_storage_of_a_state_the_scenario_fills() {
+    let time_axis = Arc::new(TimeAxis::from_values(Array::range(0.0, STEPS as f64, 1.0)));
+    let mut data = TimeseriesCollection::new();
+    data.add_timeseries("Stock".into(), series(&time_axis, 2.0, "Mt X"));
+    let mut builder = ModelBuilder::new();
+    builder
+        .with_time_axis(time_axis)
+        .with_component(Arc::new(Accumulate))
+        .with_initial_values([("Stock".to_string(), 2.0)].into())
+        .with_prescribed_collection(data.clone());
+    let template = builder.compile().unwrap();
+    let scenario = template.prepare(data).unwrap();
+    let patch = Patch::new();
+    let mut model = template.instantiate(&scenario, &patch).unwrap();
+    model.run();
+    for _ in 0..2 {
+        let ((), _, largest) = allocations(|| model.reset(&scenario, &patch).unwrap());
+        assert!(largest < SERIES_BYTES, "a reset allocated {largest} bytes");
+        let ((), _, largest) = allocations(|| model.run());
+        assert!(
+            largest < SERIES_BYTES,
+            "a run after a reset allocated {largest} bytes"
+        );
+    }
+    let mut fresh = template.instantiate(&scenario, &patch).unwrap();
+    fresh.run();
+    let values = |model: &Model| {
+        let data = model.timeseries().get_data("Stock").unwrap();
+        data.as_scalar().unwrap().values().to_owned()
+    };
+    let (reused, expected) = (values(&model), values(&fresh));
+    assert_eq!(reused[[STEPS - 1, 0]], 2.0 + (STEPS - 1) as f64);
+    assert!(reused
+        .iter()
+        .zip(expected.iter())
+        .all(|(a, b)| a.to_bits() == b.to_bits()));
 }
