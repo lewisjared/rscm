@@ -524,6 +524,12 @@ where
             .unwrap_or(0);
     }
 
+    /// Copy every row and the interpolation strategy from `other`, which must have the same shape.
+    pub(crate) fn copy_from(&mut self, other: &Self) {
+        self.copy_rows_from(other, other.values.nrows());
+        self.interpolation_strategy = other.interpolation_strategy.clone();
+    }
+
     /// Set all regional values at a specific time index
     ///
     /// # Panics

@@ -2,6 +2,9 @@
 
 use crate::component::{Component, InputState, OutputState, VariableDefinition};
 use crate::errors::{RSCMError, RSCMResult};
+use crate::interpolate::strategies::{
+    InterpolationStrategy, LinearSplineStrategy, PreviousStrategy,
+};
 use crate::model::{InitialValues, Model, ModelBuilder, Patch};
 use crate::state::StateValue;
 use crate::timeseries::{FloatValue, Time, TimeAxis};
@@ -375,16 +378,18 @@ impl Component for Peak {
     }
 }
 
-fn peak(peak: Peak) -> ModelBuilder {
-    let level = crate::timeseries::Timeseries::new(
+fn level(strategy: InterpolationStrategy) -> crate::timeseries::Timeseries<FloatValue> {
+    crate::timeseries::Timeseries::new(
         Array::range(1000.0, 6000.0, 1000.0).insert_axis(numpy::ndarray::Axis(1)),
         Arc::new(TimeAxis::from_values(Array::range(2000.0, 2005.0, 1.0))),
         crate::spatial::ScalarGrid,
         "ppb".to_string(),
-        crate::interpolate::strategies::InterpolationStrategy::from(
-            crate::interpolate::strategies::LinearSplineStrategy::new(true),
-        ),
-    );
+        strategy,
+    )
+}
+
+fn peak(peak: Peak) -> ModelBuilder {
+    let level = level(LinearSplineStrategy::new(true).into());
     let pool = peak.pool;
     let mut builder = ModelBuilder::new();
     builder
@@ -436,5 +441,35 @@ fn reading_the_series_of_a_produced_input_fails() {
         err.to_string()
             .contains("Peak reads the series of 'Pool', which is not a prescribed input"),
         "{err}"
+    );
+}
+
+#[test]
+fn reset_after_restore_takes_the_scenarios_interpolation() {
+    let template = peak(Peak {
+        at: Some(2002.5),
+        pool: false,
+    })
+    .compile()
+    .unwrap();
+    let scenario = |strategy: InterpolationStrategy| {
+        let mut data = TimeseriesCollection::new();
+        data.add_timeseries("Level".to_string(), level(strategy));
+        template.prepare(data).unwrap()
+    };
+    let linear = scenario(LinearSplineStrategy::new(true).into());
+    let previous = scenario(PreviousStrategy::new(true).into());
+    let mut model = template.instantiate(&linear, &Patch::new()).unwrap();
+    model.step();
+    let (mut restored, _) = template.restore(&model.checkpoint().unwrap()).unwrap();
+
+    restored.reset(&previous, &Patch::new()).unwrap();
+    let mut fresh = template.instantiate(&previous, &Patch::new()).unwrap();
+    assert_eq!(first(&restored, "Peak"), first(&fresh, "Peak"));
+    restored.run();
+    fresh.run();
+    assert_eq!(
+        restored.checkpoint().unwrap().to_json().unwrap(),
+        fresh.checkpoint().unwrap().to_json().unwrap()
     );
 }

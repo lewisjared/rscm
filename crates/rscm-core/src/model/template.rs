@@ -469,7 +469,7 @@ impl Template {
                 continue;
             }
             match Arc::get_mut(item) {
-                Some(owned) => owned.data.copy_steps_from(&source.data, source.data.len()),
+                Some(owned) => owned.data.copy_from(&source.data),
                 None => *item = source.clone(),
             }
         }
