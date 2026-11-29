@@ -94,6 +94,7 @@ mod component;
 mod example_component;
 mod model;
 pub mod names;
+mod parameter_space;
 pub mod parameters;
 mod pool;
 pub mod spatial;
@@ -136,6 +137,9 @@ pub fn core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<template::PyTemplate>()?;
     m.add_class::<template::PyScenario>()?;
     m.add_class::<template::PyPatch>()?;
+    m.add_class::<crate::model::ParameterKind>()?;
+    m.add_class::<parameter_space::PyParameter>()?;
+    m.add_class::<parameter_space::PyParameterSpace>()?;
     m.add_function(wrap_pyfunction!(model::py_build_models, m)?)?;
     m.add_function(wrap_pyfunction!(model::py_run_models, m)?)?;
     m.add_function(wrap_pyfunction!(model::py_run_builders, m)?)?;

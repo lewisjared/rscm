@@ -20,6 +20,12 @@ climate models.
   and [Template.instantiate][rscm.core.Template.instantiate] makes a member from it
   with a [Patch][] of replacement components and initial values.
   [PrescribedLayout][] is the variables, units and grids a template's data must have.
+- [ParameterSpace][] is the [Parameter][]s a template's members can vary,
+  each with its [ParameterKind][] and the component fields and initial values it sets.
+  [ParameterSpace.patch][rscm.core.ParameterSpace.patch]
+  makes one member's [Patch][] from values by name,
+  and [ParameterSpace.patches][rscm.core.ParameterSpace.patches]
+  makes one per row of a table.
 - [ThreadPool][] keeps one set of threads for many of those calls.
 
 **Time series**
@@ -91,6 +97,9 @@ from rscm._lib.core import (
     InterpolationStrategy,
     Model,
     ModelBuilder,
+    Parameter,
+    ParameterKind,
+    ParameterSpace,
     Patch,
     PrescribedInput,
     PrescribedLayout,
@@ -145,6 +154,9 @@ __all__ = [
     "InterpolationStrategy",
     "Model",
     "ModelBuilder",
+    "Parameter",
+    "ParameterKind",
+    "ParameterSpace",
     "Patch",
     "PrescribedInput",
     "PrescribedLayout",

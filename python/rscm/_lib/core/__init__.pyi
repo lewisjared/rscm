@@ -1228,6 +1228,149 @@ class Patch:
     def is_empty(self) -> bool: ...
 
 @final
+class ParameterKind(Enum):
+    """
+    What changing a parameter changes, which decides whether a patch can apply it.
+
+    A Value parameter sets component fields or initial values,
+    which a `Patch` sets per member.
+    A Scenario parameter chooses prescribed data, so it needs its own scenario.
+    A Structure parameter chooses components or couplings, so it needs its own template.
+    """
+
+    Value = auto()
+    Scenario = auto()
+    Structure = auto()
+
+@final
+class Parameter:
+    """
+    One named parameter and what it sets in a template's members.
+
+    Parameters
+    ----------
+    name
+        The parameter's name.
+    kind
+        What changing the parameter changes.
+    default
+        The parameter's value when a member does not set it.
+    targets
+        Each ``(component, pointer)`` field the parameter sets:
+        a component label and an RFC 6901 pointer into its serialised form,
+        as ``Record.to_json`` shows it.
+    initial_values
+        Each variable whose initial value the parameter sets in every region,
+        in the unit the template's builder gives that initial value in,
+        or the stored unit if it gives none.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        kind: ParameterKind,
+        default: F,
+        targets: Sequence[tuple[str, str]] = (),
+        initial_values: Sequence[str] = (),
+    ) -> None: ...
+    def __eq__(self, other: object) -> bool: ...
+    def __repr__(self) -> str: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def kind(self) -> ParameterKind: ...
+    @property
+    def default(self) -> F: ...
+    @property
+    def targets(self) -> list[tuple[str, str]]:
+        """Each ``(component, pointer)`` field the parameter sets."""
+    @property
+    def initial_values(self) -> list[str]:
+        """Each variable whose initial value the parameter sets."""
+
+@final
+class ParameterSpace:
+    """
+    The parameters a template's members can vary, by name.
+
+    Parameters
+    ----------
+    parameters
+        The parameters, a later one replacing an earlier one of the same name.
+    """
+
+    def __init__(self, parameters: Sequence[Parameter] = ()) -> None: ...
+    def with_parameter(self, parameter: Parameter) -> Self:
+        """Add a parameter, replacing any earlier one of the same name."""
+    def get(self, name: str) -> Parameter | None: ...
+    def names(self) -> list[str]:
+        """Each parameter's name, in the order added."""
+    def __len__(self) -> int: ...
+    def __contains__(self, name: str) -> bool: ...
+    def __iter__(self) -> Iterator[Parameter]: ...
+    def __repr__(self) -> str: ...
+    def patch(self, template: Template, values: Mapping[str, F]) -> Patch:
+        """
+        Make one member's patch, setting each parameter in ``values``.
+
+        Each component a parameter targets is rebuilt from its serialised form,
+        so a constructor's checks of its parameters do not run.
+
+        Parameters
+        ----------
+        template
+            The template whose components and initial values the patch changes.
+        values
+            Each parameter's value, by name.
+            A parameter left out keeps the template's value, not its default.
+
+        Returns
+        -------
+        :
+            A patch for `Template.instantiate`.
+
+        Raises
+        ------
+        ValueError
+            Naming the parameter, for an unknown name,
+            a kind other than `ParameterKind.Value`, a parameter with no targets,
+            a pointer that does not resolve or holds no number,
+            a value that is not an integer for an integer field,
+            a Python component,
+            or an initial value of a variable the template does not have.
+        """
+    def patches(
+        self,
+        template: Template,
+        table: Mapping[str, ArrayLike] | pd.DataFrame,
+    ) -> list[Patch]:
+        """
+        Make one patch per member, from a table of parameter values.
+
+        Row ``i`` of every column gives member ``i``.
+        The patches are built with the GIL released.
+
+        Parameters
+        ----------
+        template
+            The template whose components and initial values the patches change.
+        table
+            A mapping from parameter name to a 1-D column of values,
+            such as a dict of arrays or a `pandas.DataFrame`.
+
+        Returns
+        -------
+        :
+            One patch per row, empty for an empty table.
+
+        Raises
+        ------
+        ValueError
+            If a column is not 1-D, the columns differ in length,
+            or a row fails as `patch` does, naming the row.
+        """
+
+@final
 class ThreadPool:
     """
     A thread pool for building and running models, built once and reused across calls.
