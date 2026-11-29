@@ -1061,6 +1061,20 @@ class Model:
             the new components change what the model stores,
             or a saved state does not fit its new parameters.
         """
+    def reset(self, scenario: Scenario, patch: Patch | None = None) -> None:
+        """
+        Return to the first step as if instantiated from a scenario with a patch.
+
+        Reuses the model's storage, so it costs less than `Template.instantiate`.
+        The scenario must come from the template that made the model,
+        through `Template.instantiate`, `Template.restore` or `Template.branch`.
+
+        Raises
+        ------
+        ValueError
+            As `Template.instantiate` does, leaving the model unchanged,
+            including for a scenario another template prepared.
+        """
 
 @final
 class Record:
@@ -1148,6 +1162,34 @@ class Template:
             If another template prepared the scenario,
             an initial value names an unknown variable,
             or a replacement component has another type or other definitions.
+        """
+    def restore(self, record: Record) -> Model:
+        """
+        Make a model from a record of a member of this template, without compiling.
+
+        Loads every saved value and component state, as `Model.restore` does.
+        Warns if another rscm version wrote the record.
+
+        Raises
+        ------
+        ValueError
+            If the record's components, time axis or prescribed layout
+            differ from the template's, naming the difference,
+            or as `Model.restore` does.
+        """
+    def branch(self, scenario: Scenario, patch: Patch | None, record: Record) -> Model:
+        """
+        Make a model from a record with a new scenario and a patch over its components.
+
+        Values up to the record's step and the component states stay as saved,
+        so the scenario and patch take effect after it.
+
+        Raises
+        ------
+        ValueError
+            As `restore` does, except the scenario may have another layout
+            than the record's prescribed data,
+            or as `instantiate` does for the scenario and patch.
         """
 
 @final

@@ -3,7 +3,7 @@ use crate::errors::{RSCMError, RSCMResult};
 use crate::model::{self, Model, ModelBuilder, RegionValues};
 use crate::python::component::{PyPythonComponent, PythonComponent};
 use crate::python::pool::{resolve_pool, PyThreadPool};
-use crate::python::template::{PyPrescribedLayout, PyTemplate};
+use crate::python::template::{PyPatch, PyPrescribedLayout, PyScenario, PyTemplate};
 use crate::python::timeseries::{time_axis_repr, PyTimeAxis, Reduced};
 use crate::python::timeseries_collection::{extract_timeseries_data, PyTimeseriesCollection};
 use crate::python::PyRustComponent;
@@ -376,6 +376,20 @@ impl PyModel {
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         warn_all(py, &warnings)?;
         Ok(PyModel(model))
+    }
+
+    /// Return to the first step as if instantiated from `scenario` with `patch`, reusing storage.
+    #[pyo3(signature = (scenario, patch = None))]
+    fn reset(
+        &mut self,
+        scenario: PyRef<'_, PyScenario>,
+        patch: Option<PyRef<'_, PyPatch>>,
+    ) -> PyResult<()> {
+        let empty = model::Patch::new();
+        let patch = patch.as_deref().map_or(&empty, |p| &p.0);
+        self.0
+            .reset(&scenario.0, patch)
+            .map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
     fn __reduce__<'py>(&self, py: Python<'py>) -> PyResult<Reduced<'py>> {

@@ -4,7 +4,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use crate::model::{Patch, PrescribedLayout, Scenario, Template};
-use crate::python::model::{to_component, warn_all, PyModel};
+use crate::python::model::{to_component, warn_all, PyModel, PyRecord};
 use crate::python::timeseries::{time_axis_repr, PyTimeAxis};
 use crate::python::timeseries_collection::PyTimeseriesCollection;
 use crate::timeseries::FloatValue;
@@ -94,6 +94,34 @@ impl PyTemplate {
             .instantiate(&scenario.0, patch)
             .map(PyModel)
             .map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
+    /// Make a model from a record of a member of this template, loading its values and states.
+    fn restore(&self, py: Python<'_>, record: PyRef<'_, PyRecord>) -> PyResult<PyModel> {
+        let (model, warnings) = self
+            .0
+            .restore(&record.0)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        warn_all(py, &warnings)?;
+        Ok(PyModel(model))
+    }
+
+    /// Make a model from a record with a new scenario and a patch over the record's components.
+    fn branch(
+        &self,
+        py: Python<'_>,
+        scenario: PyRef<'_, PyScenario>,
+        patch: Option<PyRef<'_, PyPatch>>,
+        record: PyRef<'_, PyRecord>,
+    ) -> PyResult<PyModel> {
+        let empty = Patch::new();
+        let patch = patch.as_deref().map_or(&empty, |p| &p.0);
+        let (model, warnings) = self
+            .0
+            .branch(&scenario.0, patch, &record.0)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        warn_all(py, &warnings)?;
+        Ok(PyModel(model))
     }
 }
 
