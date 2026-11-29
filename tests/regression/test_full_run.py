@@ -211,6 +211,7 @@ def test_climate():
                 for gas, values in conc.items()
             },
             EFFICACY_ADJUSTED_ERF: (boxes, "W/m^2"),
+            ERF: (boxes @ full_run.AREA, "W/m^2"),
         },
         initial_values=climate.initial_values(float(boxes[0] @ full_run.AREA)),
     )

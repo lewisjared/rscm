@@ -139,6 +139,8 @@ The component also writes nitrate's efficacy pattern from its forcing in
 `ForcingAggregation`'s nitrate agent reads it with `pattern_variable`, so each member sets its own.
 With the year unset, the build drops `pattern_variable` and the agent keeps its `regional_pattern`.
 `initial_forcing` cannot hold the nitrate agent, because its pattern is known only once the run starts.
+Like the other agents, the nitrate agent's first forcing comes from `ForcingAggregation`'s initialise hook,
+which keeps the agent's `regional_pattern` for its internal efficacy there.
 `full.natural_emissions` calculates the natural CH4 and N2O emissions that close MAGICC7's budget.
 They are stated parameters of the components, so they can be changed on the configuration.
 `N2OChemistryBuilder.natural_emissions_in_balance` instead gives the natural N2O emissions
@@ -179,12 +181,19 @@ The configuration is a plain dict that can be edited before building:
   or names a component outside `COMPONENTS` and `OPTIONAL_COMPONENTS`.
   `Permafrost` and `SeaLevelRise` are optional.
 - `initial_values` holds the value at the first time bound of each state variable.
-  The build calculates those of `ClimateUDEB` and `ForcingAggregation` from the first year's forcing.
+  `ClimateUDEB`'s temperatures and ocean heat content start at zero.
 - `initial_forcing`, optional, holds the forcing of `ForcingAggregation` agents at the first time bound.
-  Without an F-gas entry, the build starts the four-box F-gas forcing from its value over the first step,
-  as MAGICC7 does.
-  It solves HalocarbonChemistry's first step, after CH4Chemistry and Permafrost,
-  so the value follows the configuration it is built from.
+  The build configures it as the initial value of the agent's variables.
+  A summed agent's forcing goes to its first variable and its own variable, and its others start at zero.
+  Initialise hooks set the rest when each member is built:
+  - `HalocarbonChemistry` starts the four-box F-gas forcing of each species and in total
+    from its value over the first step, as MAGICC7 does.
+    It solves its first step after CH4Chemistry and Permafrost.
+  - `ForcingAggregation` aggregates each agent's first forcing, or zero, into the first total
+    and efficacy-adjusted ERF.
+  - `ClimateUDEB` sets the first heat uptake from the first total ERF.
+
+  So the first forcing follows the configuration and parameters each member is built from.
   `full.v8_fgas_split` switches to MAGICC v8's split instead:
   every F-gas follows `rf_regions_fgas`, and the F-gas forcing starts from zero.
 

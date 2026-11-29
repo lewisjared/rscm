@@ -229,6 +229,15 @@ impl HalocarbonChemistry {
         })
     }
 
+    /// The forcing variable of each F-gas species.
+    fn fgas_forcing_names(&self) -> Vec<String> {
+        self.parameters
+            .fgases
+            .iter()
+            .map(|species| Self::forcing_name(0, &species.name))
+            .collect()
+    }
+
     /// F-gases and Montreal gases with the last year of their prescribed concentrations.
     fn switch_years(&self) -> [(&[HalocarbonSpecies], Option<Time>); 2] {
         let p = &self.parameters;
@@ -311,27 +320,33 @@ impl Component for HalocarbonChemistry {
 
     fn initialised_variables(&self) -> Vec<String> {
         if self.parameters.fgas_regions.is_some() {
-            vec![ERF_F_GASES.to_string()]
+            let mut names = self.fgas_forcing_names();
+            names.push(ERF_F_GASES.to_string());
+            names
         } else {
             Vec::new()
         }
     }
 
-    /// The four-box F-gas forcing starts from the first step's, as MAGICC7 starts that agent.
+    /// The four-box F-gas forcing of each species and in total starts from the first step's,
+    /// as MAGICC7 starts that agent.
     fn initialise(&self, values: &mut InitialValues) -> RSCMResult<()> {
         if self.parameters.fgas_regions.is_none() {
             return Ok(());
         }
         let outputs = values.solve_first_step()?;
-        let boxes = outputs
-            .get(ERF_F_GASES)
-            .and_then(StateValue::as_four_box)
-            .ok_or_else(|| {
-                RSCMError::Error(format!(
-                    "HalocarbonChemistry wrote {ERF_F_GASES} off the four-box grid"
-                ))
-            })?;
-        values.set_grid(ERF_F_GASES, boxes.as_array().to_vec())
+        for name in self.initialised_variables() {
+            let boxes = outputs
+                .get(&name)
+                .and_then(StateValue::as_four_box)
+                .ok_or_else(|| {
+                    RSCMError::Error(format!(
+                        "HalocarbonChemistry wrote {name} off the four-box grid"
+                    ))
+                })?;
+            values.set_grid(&name, boxes.as_array().to_vec())?;
+        }
+        Ok(())
     }
 
     fn solve_into(
@@ -580,29 +595,43 @@ mod tests {
         template.instantiate(&scenario, patch).unwrap()
     }
 
-    fn fgas_boxes(model: &Model, index: usize) -> Vec<FloatValue> {
-        let data = model.timeseries().get_data(ERF_F_GASES).unwrap();
+    fn boxes(model: &Model, name: &str, index: usize) -> Vec<FloatValue> {
+        let data = model.timeseries().get_data(name).unwrap();
         data.as_four_box().unwrap().at_time_index(index).unwrap()
+    }
+
+    fn fgas_boxes(model: &Model, index: usize) -> Vec<FloatValue> {
+        boxes(model, ERF_F_GASES, index)
     }
 
     #[test]
     fn test_regional_fgas_forcing_starts_from_the_first_step() {
         let mut model = regional_member(&[], &Patch::new());
-        let first = fgas_boxes(&model, 0);
-        assert!(
-            first.iter().all(|v| v.is_finite() && *v != 0.0),
-            "{first:?}"
-        );
+        let names = [ERF_F_GASES, "Effective Radiative Forcing|F-Gases|HFC23"];
+        let first: Vec<_> = names.iter().map(|n| boxes(&model, n, 0)).collect();
+        for values in &first {
+            assert!(
+                values.iter().all(|v| v.is_finite() && *v != 0.0),
+                "{values:?}"
+            );
+        }
         model.step();
-        assert_eq!(first, fgas_boxes(&model, 1));
+        for (name, values) in names.iter().zip(first) {
+            assert_eq!(values, boxes(&model, name, 1), "{name}");
+        }
     }
 
     #[test]
     fn test_configured_fgas_forcing_wins_over_the_hook() {
+        let species = "Effective Radiative Forcing|F-Gases|HFC23";
         let mut patch = Patch::new();
         patch.with_initial_grid_values(ERF_F_GASES, vec![0.1, 0.2, 0.3, 0.4]);
+        patch.with_initial_grid_values(species, vec![0.5, 0.6, 0.7, 0.8]);
         let model = regional_member(&[], &patch);
         assert_eq!(fgas_boxes(&model, 0), vec![0.1, 0.2, 0.3, 0.4]);
+        assert_eq!(boxes(&model, species, 0), vec![0.5, 0.6, 0.7, 0.8]);
+        let other = boxes(&model, "Effective Radiative Forcing|F-Gases|HFC32", 0);
+        assert!(other.iter().all(|v| *v != 0.0), "{other:?}");
     }
 
     #[test]

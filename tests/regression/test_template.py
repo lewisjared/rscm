@@ -9,7 +9,12 @@ import pytest
 
 from rscm.core import Patch, PrescribedLayout
 from rscm.magicc import emissions_driven, full
-from rscm.names import NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3, Convention
+from rscm.names import (
+    EFFICACY_ADJUSTED_ERF,
+    HEAT_UPTAKE,
+    NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3,
+    Convention,
+)
 from rscm.spec import ComponentSpec, _changed, _flatten
 
 from . import full_run
@@ -98,6 +103,8 @@ def test_members_share_a_structure(setups):
         assert spec.lags == first.lags
         assert spec.initial_values.keys() == first.initial_values.keys()
         assert spec.initial_grid_values.keys() == first.initial_grid_values.keys()
+        assert HEAT_UPTAKE not in spec.initial_values
+        assert EFFICACY_ADJUSTED_ERF not in spec.initial_grid_values
         assert schema(spec) == schema(first)
         assert not any(
             _changed(np.asarray(first.grid_weights[g]), np.asarray(w))
@@ -136,9 +143,3 @@ def test_members_set_their_nitrate_pattern(setups):
         pattern = model.timeseries()[NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3]
         patterns.add(tuple(np.asarray(pattern.values())[0]))
     assert len(patterns) == len(MEMBERS)
-
-
-@pytest.mark.parametrize("member", MEMBERS)
-def test_fgas_hook_matches_the_python_first_step(fgas_bits, member):
-    hook, computed = fgas_bits(*member_config(member))
-    assert computed == [hook]
