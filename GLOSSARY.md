@@ -180,7 +180,8 @@ _Avoid_: Factory, assembler
 **Model spec**:
 A model described as data before it is built: its components as builders and parameters,
 its lags, initial values and grid weights.
-_Avoid_: Recipe, blueprint, model config (for the spec)
+It is `ModelSpec` in code and "spec" for short, and it never depends on a scenario.
+_Avoid_: Recipe, blueprint, model config (for the spec), structure (for the spec object)
 
 **Model setup**:
 A model spec bound to prescribed data and a time axis, ready to inspect and build.
@@ -200,6 +201,45 @@ _Avoid_: Equivalence, match, validation (for this check)
 One of several formulations a component offers for the same physics,
 such as a forcing method or an ocean carbon method.
 _Avoid_: Kind, mode, model (for a formulation), scheme, profile
+
+## Ensembles
+
+**Adapter**:
+What one model, such as MAGICC7 or FaIR, provides to run through the shared stages:
+a spec from its configuration, scenario inputs and its parameter space.
+The MAGICC7 adapter is `rscm.magicc.magicc7`.
+_Avoid_: Driver, wrapper, plugin, setup (for the adapter)
+
+**Template**:
+A spec compiled on a time axis: coupled and checked, with empty storage and no prescribed data.
+Every member made from it shares it read-only.
+_Avoid_: Compiled model, prototype, blank model, model setup (for a template)
+
+**Scenario**:
+In code, `Scenario` is prescribed data checked and placed on one template's time axis,
+and it works only with that template.
+In prose, scenario or scenario data means the emissions, concentrations or forcing of a pathway in general,
+such as SSP2-4.5, before it is prepared.
+_Avoid_: Prepared inputs, scenario setup, Scenario (for unprepared scenario data)
+
+**Parameter space**:
+The parameters a model accepts, each with its kind, unit, default and the component field it sets.
+It is `ParameterSpace` in code.
+It says which values are possible, unlike a calibration's `ParameterSet`, which is a prior over them.
+_Avoid_: Parameter set, prior, parameter table, parameter schema
+
+**Patch**:
+One member's parameter values, mapped onto a template's component fields and initial values,
+ready to apply when instantiating.
+_Avoid_: Override, delta, parameter set (for one member's values), config
+
+**Member**:
+One run of an ensemble: a template, a scenario and a patch, made into a model.
+_Avoid_: Realisation, sample, run (for the member), walker (outside a sampler)
+
+**Runner**:
+What makes and runs many members from an adapter, such as `run_ensemble` or `calibrate.Runner`.
+_Avoid_: Executor, scheduler, ensemble (for the runner), driver
 
 ## Climate
 
