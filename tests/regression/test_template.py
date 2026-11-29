@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -10,15 +9,12 @@ import pytest
 
 from rscm.core import Patch, PrescribedLayout
 from rscm.magicc import emissions_driven, full
-from rscm.magicc.model import nitrate_pattern, with_nitrate_pattern
-from rscm.names import Convention
+from rscm.names import NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3, Convention
 from rscm.spec import ComponentSpec, _changed, _flatten
 
 from . import full_run
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     from rscm.core import GridType, Model, TimeAxis
     from rscm.magicc.model import Inputs, ModelConfig
     from rscm.spec import ModelSetup, ModelSpec
@@ -27,7 +23,7 @@ MEMBERS = (0, 126, 444)
 
 
 def member_config(member: int) -> tuple[ModelConfig, Inputs, TimeAxis]:
-    """The configuration of an AR6 member, before the setup sets its nitrate pattern."""
+    """The configuration of an AR6 member."""
     run = full_run.load_ar6(member)
     config, inputs = full.from_magicc7(
         run.time_axis,
@@ -48,15 +44,13 @@ def differs(a: ComponentSpec, b: ComponentSpec) -> bool:
     return any(_changed(pa.get(k), pb.get(k)) for k in pa.keys() | pb.keys())
 
 
-def patch(
-    a: ModelSpec, member: ModelSetup, components: Mapping[str, ComponentSpec] = {}
-) -> Patch:
-    """``components`` and the rest of what ``member`` changes from ``a``."""
+def patch(a: ModelSpec, member: ModelSetup) -> Patch:
+    """What ``member`` changes from ``a``."""
     b = member.spec
     components = {
         label: spec.build()
-        for label, spec in {**b.components, **components}.items()
-        if label in components or differs(a.components[label], spec)
+        for label, spec in b.components.items()
+        if differs(a.components[label], spec)
     }
     initial_values = {
         name: value
@@ -122,36 +116,23 @@ def test_members_match_built_models(setups):
         assert_same_timeseries(model, member.run())
 
 
-def without_nitrate_pattern(spec: ModelSpec, config: ModelConfig) -> ModelSpec:
-    """``spec`` with ForcingAggregation as configured, before setup sets the pattern."""
-    label = "ForcingAggregation"
-    builder = spec.components[label].builder
-    parameters = config["components"][label]
-    components = {**spec.components, label: ComponentSpec(builder, parameters)}
-    return dataclasses.replace(spec, components=components)
-
-
 def test_members_set_their_nitrate_pattern(setups):
-    """One template serves every member, each patching in its own nitrate pattern."""
+    """One template and scenario serve each member, which sets its own nitrate pattern.
+
+    The patches carry only the members' parameters, as configured.
+    """
     first = setups[0]
-    label = "ForcingAggregation"
-    spec = without_nitrate_pattern(first.spec, member_config(MEMBERS[0])[0])
-    assert differs(spec.components[label], first.spec.components[label])
     collection = first.collection()
-    template = spec.compile(first.time_axis, PrescribedLayout.of(collection))
+    template = first.spec.compile(first.time_axis, PrescribedLayout.of(collection))
     scenario = template.prepare(collection)
-    time = list(template.time_axis.values())
     patterns = set()
-    for member, expected in zip(MEMBERS, setups):
-        config = member_config(member)[0]
-        pattern = nitrate_pattern(config, collection, time)
-        assert pattern is not None
-        patterns.add(tuple(pattern))
-        parameters = with_nitrate_pattern(config, pattern)["components"][label]
-        replacement = ComponentSpec(spec.components[label].builder, parameters)
-        model = template.instantiate(
-            scenario, patch(spec, expected, {label: replacement})
-        )
+    for member, expected in zip(MEMBERS, setups, strict=True):
+        config = member_config(member)[0]["components"]
+        for label, spec in expected.spec.components.items():
+            assert not differs(spec, ComponentSpec(spec.builder, config[label]))
+        model = template.instantiate(scenario, patch(first.spec, expected))
         model.run()
         assert_same_timeseries(model, expected.run())
+        pattern = model.timeseries()[NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3]
+        patterns.add(tuple(np.asarray(pattern.values())[0]))
     assert len(patterns) == len(MEMBERS)

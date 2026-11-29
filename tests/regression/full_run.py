@@ -401,7 +401,7 @@ class Reported:
                 **{
                     k: v
                     for k, v in a.items()
-                    if k not in ("pattern_terms", "pattern_year")
+                    if k not in ("pattern_terms", "pattern_year", "pattern_variable")
                 },
                 "regional_pattern": pattern,
             }

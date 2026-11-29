@@ -26,6 +26,12 @@
 //! The forcing is the change in log10 of the index since the first year,
 //! scaled so that the boxes equal `regional_pattern` in `pattern_year`, times a factor.
 //! In the final year of the run the emitted species repeat the year before, as in MAGICC7.
+//!
+//! # Nitrate pattern
+//!
+//! With `nitrate.efficacy_pattern_year`, the component also writes the nitrate forcing in each box
+//! per unit global forcing in that year, held for the run (MAGICC7 `RF_REGIONS_NO3`).
+//! Its initialise hook sets the first value from the prescribed inputs.
 
 use super::{memo_ref, REGIONS};
 use crate::parameters::{ForcingTarget, NitrateCloudForcingParameters};
@@ -34,11 +40,13 @@ use rscm_core::component::{
     Component, ComponentState, InputState, OutputWriter, VariableDefinition,
 };
 use rscm_core::errors::{RSCMError, RSCMResult};
+use rscm_core::model::InitialValues;
 use rscm_core::names::{
     child, EMISSIONS_BC, EMISSIONS_NH3, EMISSIONS_NOX, EMISSIONS_OC, EMISSIONS_SOX,
-    ERF_AEROSOLS_INDIRECT_EFFECT, OPTICAL_THICKNESS,
+    ERF_AEROSOLS_INDIRECT_EFFECT, NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3, OPTICAL_THICKNESS,
 };
-use rscm_core::state::{FourBoxSlice, VariableSource};
+use rscm_core::spatial::FourBoxGrid;
+use rscm_core::state::{FourBoxSlice, GridTimeseriesWindow, VariableSource};
 use rscm_core::timeseries::{FloatValue, Time};
 use rscm_core::ComponentMetadata;
 use serde::{Deserialize, Serialize};
@@ -266,10 +274,7 @@ impl NitrateCloudForcing {
     /// MAGICC7 overwrites the configured pattern with this before its run,
     /// and uses it for nitrate's internal efficacy.
     pub fn nitrate_pattern(&self, drivers: &Drivers, year: Time) -> RSCMResult<Boxes> {
-        let constants = Constants::default();
-        let c = Calc::new(&self.parameters, drivers, &constants);
-        let (rf, total) = c.nitrate_total(c.at(year), c.nitrate_factor(true)?)?;
-        Ok(total.map(|b| b / rf))
+        Calc::new(&self.parameters, drivers, &Constants::default()).nitrate_pattern(year)
     }
 }
 
@@ -285,6 +290,7 @@ struct Constants {
     reference: OnceLock<Boxes>,
     at_pattern: OnceLock<Boxes>,
     cloud_scale: OnceLock<FloatValue>,
+    nitrate_pattern: OnceLock<Boxes>,
 }
 
 fn memo<T: Copy>(cell: &OnceLock<T>, f: impl FnOnce() -> RSCMResult<T>) -> RSCMResult<T> {
@@ -440,6 +446,13 @@ impl<'a> Calc<'a> {
             total[2 * h + 1] = ((hemisphere * (land + sea)) * wl) / (land * wl + sea * wo);
         }
         Ok((rf, total))
+    }
+
+    fn nitrate_pattern(&self, year: Time) -> RSCMResult<Boxes> {
+        memo(&self.k.nitrate_pattern, || {
+            let (rf, total) = self.nitrate_total(self.at(year), self.nitrate_factor(true)?)?;
+            Ok(total.map(|b| b / rf))
+        })
     }
 
     fn nitrate_sources(&self, year: Time) -> RSCMResult<(Boxes, Boxes)> {
@@ -603,6 +616,14 @@ impl<'a> Calc<'a> {
     }
 }
 
+fn boxes_at(window: &GridTimeseriesWindow<FourBoxGrid>, t: Time) -> RSCMResult<Boxes> {
+    let mut boxes = [0.0; 4];
+    for (b, region) in boxes.iter_mut().zip(REGIONS) {
+        *b = window.interpolate(t, region)?;
+    }
+    Ok(boxes)
+}
+
 fn prescribed_only(name: &str, source: VariableSource) -> RSCMResult<()> {
     if source == VariableSource::Prescribed {
         return Ok(());
@@ -633,7 +654,43 @@ impl Component for NitrateCloudForcing {
             ERF_AEROSOLS_INDIRECT_EFFECT,
             "W/m^2",
         ));
+        if self.parameters.nitrate.efficacy_pattern_year.is_some() {
+            definitions.push(VariableDefinition::four_box_output(
+                NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3,
+                "1",
+            ));
+        }
         definitions
+    }
+
+    fn initialised_variables(&self) -> Vec<String> {
+        match self.parameters.nitrate.efficacy_pattern_year {
+            Some(_) => vec![NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3.to_string()],
+            None => Vec::new(),
+        }
+    }
+
+    fn initialise(&self, values: &mut InitialValues) -> RSCMResult<()> {
+        let Some(year) = self.parameters.nitrate.efficacy_pattern_year else {
+            return Ok(());
+        };
+        let pattern = {
+            let reader = &*values;
+            let emissions = |name: &str, t: Time| reader.prescribed(name)?.interpolate(t);
+            let optical_thickness = |name: &str, t: Time| -> RSCMResult<Boxes> {
+                boxes_at(&reader.prescribed_four_box(name)?, t)
+            };
+            let axis_window = reader.prescribed(EMISSIONS_NOX_FOSSIL)?;
+            let years = axis_window.time_axis().values();
+            let drivers = Drivers {
+                emissions: &emissions,
+                optical_thickness: &optical_thickness,
+                first: years[0],
+                last: years[years.len() - 1],
+            };
+            self.nitrate_pattern(&drivers, year)?
+        };
+        values.set_grid(NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3, pattern.to_vec())
     }
 
     fn solve_into(
@@ -657,11 +714,7 @@ impl Component for NitrateCloudForcing {
         let optical_thickness = |name: &str, t: Time| -> RSCMResult<Boxes> {
             let window = input_state.get_four_box_window(name);
             prescribed_only(name, window.variable_source())?;
-            let mut boxes = [0.0; 4];
-            for (b, region) in boxes.iter_mut().zip(REGIONS) {
-                *b = window.interpolate(t, region)?;
-            }
-            Ok(boxes)
+            boxes_at(&window, t)
         };
         let axis_window = input_state.get_scalar_window(EMISSIONS_NOX_FOSSIL);
         let years = axis_window.time_axis().values();
@@ -672,6 +725,14 @@ impl Component for NitrateCloudForcing {
             last: years[years.len() - 1],
         };
         let forcing = self.forcing_with(&drivers, t_next, &state.constants)?;
+        if let Some(year) = self.parameters.nitrate.efficacy_pattern_year {
+            let pattern =
+                Calc::new(&self.parameters, &drivers, &state.constants).nitrate_pattern(year)?;
+            out.set(
+                NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3,
+                FourBoxSlice::from_array(pattern),
+            );
+        }
         out.set(
             NITRATE_SECTORS[0],
             FourBoxSlice::from_array(forcing.nitrate_fossil),

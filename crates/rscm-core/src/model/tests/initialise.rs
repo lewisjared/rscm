@@ -334,3 +334,77 @@ fn a_reset_whose_hook_fails_leaves_a_consistent_first_step() {
         fresh.checkpoint().unwrap().to_json().unwrap()
     );
 }
+
+/// Sets `Peak` from its prescribed input `Level` in 2003, or from `Pool` when `pool` is set.
+#[derive(Debug, Serialize, Deserialize)]
+struct Peak {
+    pool: bool,
+}
+
+#[typetag::serde]
+impl Component for Peak {
+    fn definitions(&self) -> Vec<VariableDefinition> {
+        let mut definitions = vec![
+            VariableDefinition::scalar_input("Level", "ppm"),
+            VariableDefinition::scalar_output("Peak", "ppm"),
+        ];
+        if self.pool {
+            definitions.push(VariableDefinition::scalar_input("Pool", "Mt"));
+        }
+        definitions
+    }
+
+    fn initialised_variables(&self) -> Vec<String> {
+        vec!["Peak".into()]
+    }
+
+    fn initialise(&self, values: &mut InitialValues) -> RSCMResult<()> {
+        let name = if self.pool { "Pool" } else { "Level" };
+        let peak = values.prescribed(name)?.interpolate(2003.0)?;
+        values.set("Peak", peak)
+    }
+
+    fn solve(&self, _: Time, _: Time, input_state: &InputState) -> RSCMResult<OutputState> {
+        let level = input_state.get_scalar_window("Level").get();
+        Ok(HashMap::from([("Peak".into(), StateValue::Scalar(level))]))
+    }
+}
+
+fn peak(pool: bool) -> ModelBuilder {
+    let level = crate::timeseries::Timeseries::new(
+        Array::range(1000.0, 6000.0, 1000.0).insert_axis(numpy::ndarray::Axis(1)),
+        Arc::new(TimeAxis::from_values(Array::range(2000.0, 2005.0, 1.0))),
+        crate::spatial::ScalarGrid,
+        "ppb".to_string(),
+        crate::interpolate::strategies::InterpolationStrategy::from(
+            crate::interpolate::strategies::LinearSplineStrategy::new(true),
+        ),
+    );
+    let mut builder = ModelBuilder::new();
+    builder
+        .with_time_axis(Arc::new(TimeAxis::from_values(Array::range(
+            2000.0, 2005.0, 1.0,
+        ))))
+        .with_component_as("Peak", Arc::new(Peak { pool }))
+        .with_prescribed_variable("Level", level);
+    if pool {
+        builder.with_component_as("Seed", seed(2.0));
+    }
+    builder
+}
+
+#[test]
+fn hook_reads_a_prescribed_series_in_the_declared_unit() {
+    let model = peak(false).build().unwrap();
+    assert!((first(&model, "Peak") - 4.0).abs() < 1e-12);
+}
+
+#[test]
+fn reading_the_series_of_a_produced_input_fails() {
+    let err = peak(true).build().unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("Peak reads the series of 'Pool', which is not a prescribed input"),
+        "{err}"
+    );
+}

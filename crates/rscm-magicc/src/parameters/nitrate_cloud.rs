@@ -76,8 +76,9 @@ pub struct NitrateParameters {
     ///
     /// unit: yr
     ///
-    /// None leaves the `ForcingAggregation` pattern as configured.
-    /// The Python model setup applies it, see `NitrateCloudForcing::nitrate_pattern`.
+    /// With it, the component writes the pattern to
+    /// `Normalised Effective Radiative Forcing|Aerosols|Direct Effect|NO3`,
+    /// which `ForcingAggregation` reads as the nitrate agent's `pattern_variable`.
     pub efficacy_pattern_year: Option<FloatValue>,
 
     /// Factor on the forcing (MAGICC7 `RF_NO3T_DIR_FACTOR`).

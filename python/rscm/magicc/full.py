@@ -48,6 +48,7 @@ from rscm.names import (
     MAGICC7_EMISSIONS_UNITS,
     NITROGEN_FLUX_DEPOSITION,
     NITROGEN_FLUX_FIXATION,
+    NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3,
     OCEAN_SURFACE_PARTIAL_PRESSURE_CO2,
     OPTICAL_THICKNESS,
     SECTORS,
@@ -210,6 +211,7 @@ NITRATE_CLOUD_EMISSIONS = ("NOx", "NH3", "SOx", "BC", "OC")
 """Species whose emissions by sector `NitrateCloudForcing` reads."""
 
 DUST = f"{DIRECT}|Mineral Dust"
+NITRATE = f"{DIRECT}|NO3|Fossil"
 
 AGENT_SCALES = {
     "Solar": "rf_solar_scale",
@@ -954,7 +956,7 @@ def forcing_agents(
     ``emissions`` are in MAGICC7's units, see `magicc7_units`.
     `ForcingAggregation` takes the patterns in `NORMYEAR_PATTERNS`
     from the agents' scaled forcing in its ``pattern_year``.
-    Setting up a model takes nitrate's from `NitrateCloudForcing`,
+    The nitrate agent reads its pattern from `NitrateCloudForcing`,
     see `nitrate_cloud_parameters`.
     """
     p = parameters
@@ -980,6 +982,8 @@ def forcing_agents(
     ]
     dust = next(a for a in prescribed_agents if a["variable"] == child(ERF, DUST))
     dust["spreading_pattern"] = p["rf_regions_dust"]
+    nitrate = next(a for a in prescribed_agents if a["variable"] == child(ERF, NITRATE))
+    nitrate["pattern_variable"] = NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3
     agents.extend(prescribed_agents)
     agents.append(
         _agent(

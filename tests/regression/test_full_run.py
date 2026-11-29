@@ -27,7 +27,6 @@ from rscm._lib.magicc import (
 from rscm.core import VariableRole
 from rscm.interop import from_inputs
 from rscm.magicc import emissions_driven, full
-from rscm.magicc import model as magicc_model
 from rscm.magicc import prescribed as pr
 from rscm.names import (
     EFFICACY_ADJUSTED_ERF,
@@ -700,19 +699,16 @@ NITRATE_CLOUD_FIELDS = {
 
 
 def _nitrate_cloud(config, inputs, time):
-    """NitrateCloudForcing outputs and the nitrate agent's pattern after setup."""
+    """NitrateCloudForcing outputs and its nitrate pattern."""
     parameters = config["components"]["NitrateCloudForcing"]
     builder = NitrateCloudForcingBuilder.from_parameters(parameters)
     names = [
         d.name for d in builder.build().definitions() if d.role == VariableRole.Input
     ]
-    forcing = builder.forcing({n: inputs[n][0] for n in names}, list(time))
-    drivers = {n: values for n, (values, _) in inputs.items()}
-    pattern = magicc_model.nitrate_pattern(config, drivers, list(time))
-    resolved = magicc_model.with_nitrate_pattern(config, pattern)
-    agents = resolved["components"]["ForcingAggregation"]["agents"]
-    nitrate = next(a for a in agents if a["variable"] == magicc_model.NITRATE_FOSSIL)
-    return forcing, nitrate["regional_pattern"]
+    drivers = {n: inputs[n][0] for n in names}
+    forcing = builder.forcing(drivers, list(time))
+    year = parameters["nitrate"]["efficacy_pattern_year"]
+    return forcing, builder.nitrate_pattern(drivers, list(time), year)
 
 
 @pytest.mark.parametrize("member", full_run.AR6_MEMBERS[:5])
