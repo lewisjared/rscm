@@ -1,5 +1,7 @@
 //! Initialise hooks, which set components' initial values for each member.
 //!
+//! A hook reads and writes values at the first time bound through [`InitialValues`].
+//! [`InitialValues::solve_first_step`] gives it the component's outputs over the first step.
 //! See `docs/adr/0003-initialise-hooks.md` for what a hook may read and write, and in what order hooks run.
 
 use std::collections::{HashMap, HashSet};
@@ -7,17 +9,23 @@ use std::collections::{HashMap, HashSet};
 use crate::component::{GridType, TimeseriesType, VariableDefinition, VariableRole};
 use crate::errors::{RSCMError, RSCMResult};
 use crate::spatial::FourBoxGrid;
-use crate::state::{GridTimeseriesWindow, ScalarWindow, TimeseriesWindow, VariableSource};
-use crate::timeseries::FloatValue;
+use crate::state::{
+    GridTimeseriesWindow, OutputState, ScalarWindow, TimeseriesWindow, VariableSource,
+};
+use crate::timeseries::{FloatValue, Time, TimeAxis};
 use crate::timeseries_collection::{TimeseriesCollection, TimeseriesData};
 
 use super::plan::{GridConversion, Step, StepPlan, UnitConversion};
+use super::runtime::{solve_component, step_component, StepBuffers};
 use super::types::CGraph;
 
 /// The initial values one component's hook reads and writes, at the first time bound.
 ///
 /// Values are in the unit and on the grid the component declares.
 pub struct InitialValues<'a> {
+    graph: &'a CGraph,
+    plan: &'a StepPlan,
+    time_axis: &'a TimeAxis,
     step: &'a Step,
     position: usize,
     initialised: &'a [String],
@@ -28,6 +36,56 @@ pub struct InitialValues<'a> {
 }
 
 impl InitialValues<'_> {
+    /// The first time bound.
+    pub fn time(&self) -> Time {
+        self.time_axis
+            .at_bounds(0)
+            .expect("a time axis has a first step")
+            .0
+    }
+
+    /// The component's outputs over the first step, in their declared units and grids.
+    ///
+    /// Solves every component before this one in the step plan, then this one, on a copy of storage,
+    /// each from a fresh state, as the model's first step does.
+    /// Fails if any of them reads a variable that a later hook lists and nothing configures.
+    pub fn solve_first_step(&self) -> RSCMResult<OutputState> {
+        let solved = &self.plan.steps[..=self.position];
+        for step in solved {
+            for read in &step.reads {
+                self.check_order(read.slot, &read.definition.name, &step.label)?;
+            }
+        }
+        let mut collection = self.collection.clone();
+        for step in &solved[..self.position] {
+            let component = self.graph[step.node].as_ref();
+            let mut state = component.create_initial_state();
+            let mut buffers = StepBuffers::new(step);
+            step_component(
+                step,
+                &mut buffers,
+                component,
+                state.as_mut(),
+                &mut collection,
+                self.time_axis,
+                0,
+            )?;
+        }
+        let component = self.graph[self.step.node].as_ref();
+        let mut state = component.create_initial_state();
+        let mut buffers = StepBuffers::new(self.step);
+        solve_component(
+            self.step,
+            &mut buffers,
+            component,
+            state.as_mut(),
+            &collection,
+            self.time_axis,
+            0,
+        )?;
+        Ok(buffers.outputs.into_output_state())
+    }
+
     /// A scalar variable's value, `None` if it has none yet.
     pub fn get(&self, name: &str) -> RSCMResult<Option<FloatValue>> {
         let grid = self.declared(name)?.0.grid;
@@ -42,16 +100,7 @@ impl InitialValues<'_> {
     /// A variable's value in each region in grid order, `None` if it has none yet.
     pub fn get_grid(&self, name: &str) -> RSCMResult<Option<Vec<FloatValue>>> {
         let (_, slot, factor) = self.declared(name)?;
-        if !self.configured.contains(&slot) {
-            if let Some((position, owner)) = self.owners.get(&slot) {
-                if *position > self.position {
-                    return Err(self.error(format!(
-                        "reads '{name}' before {owner} initialises it. \
-                         Configure an initial value for '{name}' or change the wiring"
-                    )));
-                }
-            }
-        }
+        self.check_order(slot, name, &self.step.label)?;
         let values = first_values(&self.collection.items()[slot].data);
         if values.iter().any(|v| v.is_nan()) {
             return Ok(None);
@@ -146,6 +195,28 @@ impl InitialValues<'_> {
         Ok(())
     }
 
+    /// Fail if `reader` reads `name` at `slot` before a later hook sets it and nothing configures it.
+    fn check_order(&self, slot: usize, name: &str, reader: &str) -> RSCMResult<()> {
+        if self.configured.contains(&slot) {
+            return Ok(());
+        }
+        let Some((position, owner)) = self.owners.get(&slot) else {
+            return Ok(());
+        };
+        if *position <= self.position {
+            return Ok(());
+        }
+        let reads = if reader == self.step.label {
+            String::new()
+        } else {
+            format!("solves its first step, where {reader} ")
+        };
+        Err(self.error(format!(
+            "{reads}reads '{name}' before {owner} initialises it. \
+             Configure an initial value for '{name}' or change the wiring"
+        )))
+    }
+
     /// The component's declaration of `name`, its slot, and the factor from stored to declared unit.
     fn declared(&self, name: &str) -> RSCMResult<(&VariableDefinition, usize, FloatValue)> {
         let read = self.step.reads.iter().find(|r| r.definition.name == name);
@@ -201,6 +272,7 @@ pub(super) fn set_first(data: &mut TimeseriesData, values: &[FloatValue]) {
 pub(super) fn run_hooks(
     graph: &CGraph,
     plan: &StepPlan,
+    time_axis: &TimeAxis,
     collection: &mut TimeseriesCollection,
     configured: &HashSet<usize>,
 ) -> RSCMResult<()> {
@@ -227,6 +299,9 @@ pub(super) fn run_hooks(
     }
     for (position, (step, list)) in plan.steps.iter().zip(&lists).enumerate() {
         let mut values = InitialValues {
+            graph,
+            plan,
+            time_axis,
             step,
             position,
             initialised: list,

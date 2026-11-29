@@ -527,6 +527,7 @@ pub trait Component: Debug + Send + Sync {
     /// Set initial values when a member is instantiated or reset, after the patch and prescribed data.
     ///
     /// Hooks run in step plan order, and a configured value wins over a hook's write.
+    /// [`InitialValues::solve_first_step`] solves the first step for a value that depends on it.
     /// See `docs/adr/0003-initialise-hooks.md`.
     fn initialise(&self, values: &mut InitialValues) -> RSCMResult<()> {
         let _ = values;
