@@ -185,6 +185,20 @@ def test_scenarios_differing_after_their_budget_years_share_a_spec():
     assert list(a) == list(b)
 
 
+def test_inputs_ignore_later_edits_to_the_input_files():
+    run = full_run.load()
+    files = full.load_inputs({**full.default_parameters(), **run.parameters})
+    spec = magicc7.spec(structure(run, input_files=files))
+    emissions = full_run.magicc7_emissions(run)
+    before = magicc7.inputs(spec, emissions)
+    for history in files.values():
+        np.asarray(history.values)[...] = 0.0
+    after = magicc7.inputs(spec, emissions)
+    for name, series in before.items():
+        values = np.asarray(after[name].values())
+        assert np.array_equal(series.values(), values, equal_nan=True), name
+
+
 def test_spec_needs_natural_emissions():
     run = full_run.load()
     with pytest.raises(ValueError, match="'natural_emissions'"):

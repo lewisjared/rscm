@@ -2131,7 +2131,14 @@ def _translate(  # noqa: PLR0913
         CARBON_POOL_SOIL: terrestrial["soil_pool_pi"],
     }
     config: ModelConfig = {"components": components, "initial_values": initial}
-    translation = Translation(time_axis, dict(p), files, Convention(convention), bugs)
+    # Copies, so later edits to the caller's files or parameters leave inputs unchanged.
+    translation = Translation(
+        time_axis,
+        copy.deepcopy(dict(p)),
+        copy.deepcopy(files),
+        Convention(convention),
+        bugs,
+    )
     return config, translation, native, prescribed
 
 
