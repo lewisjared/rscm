@@ -73,12 +73,13 @@ from rscm.spec import ComponentSpec, Lag, ModelSetup, ModelSpec
 from rscm.validation import InputValidationError, Issue, IssueKind, Validator
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 
     from numpy.typing import ArrayLike, NDArray
 
     from rscm._lib.core import RustComponent
     from rscm.core import Model
+    from rscm.spec import Prescribed
 
     Inputs = Mapping[str, tuple[ArrayLike, str]]
 
@@ -90,7 +91,10 @@ __all__ = [
     "check_axis",
     "check_on_axis",
     "component_specs",
+    "prescribe",
+    "schema",
     "setup",
+    "spec",
     "with_lags",
 ]
 
@@ -135,9 +139,24 @@ _GRID_RESOLUTION = (GridType.Scalar, GridType.Hemispheric, GridType.FourBox)
 def _schema(
     components: Sequence[RustComponent], prescribed: TimeseriesCollection
 ) -> VariableSchema:
-    variables = {
-        name: (prescribed[name].unit, _grid_of(prescribed[name])) for name in prescribed
-    }
+    return schema(
+        components,
+        {
+            name: (prescribed[name].unit, _grid_of(prescribed[name]))
+            for name in prescribed
+        },
+    )
+
+
+def schema(
+    components: Iterable[RustComponent],
+    prescribed: Mapping[str, tuple[str, GridType]],
+) -> VariableSchema:
+    """Return the schema of components reading variables with these units and grids.
+
+    Each variable takes the finest grid any component or ``prescribed`` gives it.
+    """
+    variables = dict(prescribed)
     for component in components:
         for d in component.definitions():
             _, grid = variables.get(d.name, (d.unit, d.grid))
@@ -383,31 +402,62 @@ def _climate_initial_values(climate: ComponentSpec) -> dict[str, float]:
     return dict.fromkeys(names, 0.0)
 
 
-def setup(  # noqa: PLR0913
-    config: ModelConfig,
-    inputs: Inputs,
-    time_axis: TimeAxis,
-    *,
-    required: Collection[str],
-    optional: Collection[str] = (),
-    name: str = "MAGICC",
-) -> ModelSetup:
-    """Return the setup of the ``required`` and any ``optional`` components.
-
-    ``time_axis`` has annual steps.
-    """
-    check_axis(time_axis)
+def _check_config(config: ModelConfig) -> None:
     v = Validator()
     for key in ("components", "initial_values"):
         v.check(key in config, IssueKind.MISSING, key, "not in the configuration")
     v.raise_if_any()
-    time = np.asarray(time_axis.values(), dtype=np.float64)
-    prescribed = _on_axis(v, inputs, time)
+
+
+def spec(
+    config: ModelConfig,
+    prescribed: Mapping[str, tuple[str, GridType]],
+    *,
+    required: Collection[str],
+    optional: Collection[str] = (),
+    name: str = "MAGICC",
+) -> ModelSpec:
+    """Return the spec of the ``required`` and any ``optional`` components.
+
+    ``prescribed`` gives the unit and grid of each prescribed variable,
+    which sets the schema without any data.
+    """
+    _check_config(config)
     config = _with_nitrate_pattern_source(config)
     specs = component_specs(config, required=required, optional=optional)
     components = {key: spec.build() for key, spec in specs.items()}
-    _check_read(v, inputs, components.values())
+    v = Validator()
+    _check_read(v, prescribed, components.values())
     v.raise_if_any()
+    return _spec(config, specs, components, prescribed, name)
+
+
+def prescribe(
+    spec: ModelSpec, inputs: Inputs, time_axis: TimeAxis
+) -> dict[str, Prescribed]:
+    """Return ``inputs`` as the series a model of ``spec`` reads on ``time_axis``.
+
+    Raises `InputValidationError` for inputs off the axis or no component reads.
+    """
+    check_axis(time_axis)
+    v = Validator()
+    time = np.asarray(time_axis.values(), dtype=np.float64)
+    prescribed = _on_axis(v, inputs, time)
+    components = [component.build() for component in spec.components.values()]
+    _check_read(v, inputs, components)
+    v.raise_if_any()
+    series = from_inputs(prescribed, time_axis, grid_weights=dict(spec.grid_weights))
+    return {name: series[name] for name in series}
+
+
+def _spec(
+    config: ModelConfig,
+    specs: Mapping[str, ComponentSpec],
+    components: Mapping[str, RustComponent],
+    prescribed: Mapping[str, tuple[str, GridType]],
+    name: str,
+) -> ModelSpec:
+    v = Validator()
     given = config.get("initial_forcing", {})
     agents = specs["ForcingAggregation"].parameters["agents"]
     for agent in agents:
@@ -427,10 +477,10 @@ def setup(  # noqa: PLR0913
             for d in components["SeaLevelRise"].definitions()
             if d.role == VariableRole.Output
         }
-    series, schema, grid_weights = _prescribe(
-        list(components.values()), prescribed, time_axis
+    four_box = any(
+        d.grid == GridType.FourBox for c in components.values() for d in c.definitions()
     )
-    spec = ModelSpec(
+    return ModelSpec(
         components=specs,
         lags=LAGS,
         initial_values={
@@ -440,8 +490,36 @@ def setup(  # noqa: PLR0913
             **forcing,
         },
         initial_grid_values=grid_forcing,
-        grid_weights=grid_weights,
-        schema=schema,
+        grid_weights={GridType.FourBox: list(pr.area_fractions())} if four_box else {},
+        schema=schema(components.values(), prescribed) if four_box else None,
         name=name,
     )
+
+
+def setup(  # noqa: PLR0913
+    config: ModelConfig,
+    inputs: Inputs,
+    time_axis: TimeAxis,
+    *,
+    required: Collection[str],
+    optional: Collection[str] = (),
+    name: str = "MAGICC",
+) -> ModelSetup:
+    """Return the setup of the ``required`` and any ``optional`` components.
+
+    ``time_axis`` has annual steps.
+    """
+    check_axis(time_axis)
+    _check_config(config)
+    v = Validator()
+    time = np.asarray(time_axis.values(), dtype=np.float64)
+    prescribed = _on_axis(v, inputs, time)
+    config = _with_nitrate_pattern_source(config)
+    specs = component_specs(config, required=required, optional=optional)
+    components = {key: spec.build() for key, spec in specs.items()}
+    _check_read(v, inputs, components.values())
+    v.raise_if_any()
+    series, _, _ = _prescribe(list(components.values()), prescribed, time_axis)
+    layout = {name: (series[name].unit, _grid_of(series[name])) for name in series}
+    spec = _spec(config, specs, components, layout, name)
     return spec.bind({name: series[name] for name in series}, time_axis)

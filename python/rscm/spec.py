@@ -32,7 +32,7 @@ import copy
 import math
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
 
@@ -51,6 +51,7 @@ if TYPE_CHECKING:
     from rscm.core import (
         GridType,
         Model,
+        ParameterSpace,
         PrescribedInput,
         PrescribedLayout,
         Template,
@@ -61,7 +62,15 @@ if TYPE_CHECKING:
 
     Prescribed = Timeseries | FourBoxTimeseries | HemisphericTimeseries
 
-__all__ = ["ComponentSpec", "Lag", "ModelSetup", "ModelSpec", "diff", "run_all"]
+__all__ = [
+    "Adapter",
+    "ComponentSpec",
+    "Lag",
+    "ModelSetup",
+    "ModelSpec",
+    "diff",
+    "run_all",
+]
 
 
 _ATOMIC = frozenset({bool, int, float, str, type(None)})
@@ -198,6 +207,27 @@ class ModelSpec:
     ) -> ModelSetup:
         """Return the setup of this model with prescribed data on a time axis."""
         return ModelSetup(self, dict(prescribed), time_axis)
+
+
+class Adapter(Protocol):
+    """A model's translation into a spec, each scenario's inputs and its parameters.
+
+    One spec compiles to a template that serves every scenario,
+    and members differ by patches the parameter space makes.
+    A module of functions, such as [rscm.magicc.magicc7][], can be an adapter.
+    """
+
+    def spec(self, structure: Mapping[str, Any]) -> ModelSpec:
+        """Return the spec ``structure`` describes, which no scenario changes."""
+        ...
+
+    def inputs(self, spec: ModelSpec, scenario: Any) -> Mapping[str, Prescribed]:
+        """Return a scenario's prescribed data for a model of ``spec``."""
+        ...
+
+    def parameters(self, spec: ModelSpec) -> ParameterSpace:
+        """Return the parameters members of ``spec`` can vary."""
+        ...
 
 
 @dataclass(frozen=True)

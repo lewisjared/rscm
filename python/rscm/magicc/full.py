@@ -21,6 +21,7 @@ import json
 import numbers
 from collections import ChainMap
 from collections.abc import Collection
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -32,7 +33,7 @@ from rscm._lib.magicc import (
     ForcingAggregationBuilder,
     HalocarbonChemistryBuilder,
 )
-from rscm.core import TimeAxis
+from rscm.core import GridType, TimeAxis
 from rscm.magicc import checks, model
 from rscm.magicc import prescribed as pr
 from rscm.names import (
@@ -80,6 +81,7 @@ __all__ = [
     "REWRITTEN_PARAMETERS",
     "SECTORAL_EMISSIONS",
     "THERMAL_EXPANSION_FILES",
+    "Translation",
     "climate_parameters",
     "concentration_switch_years",
     "default_initial_concentrations",
@@ -89,6 +91,7 @@ __all__ = [
     "forcing_agents",
     "from_magicc7",
     "halocarbon_species",
+    "input_layout",
     "load_inputs",
     "magicc7_units",
     "natural_emissions",
@@ -102,6 +105,8 @@ __all__ = [
     "prescribed_forcing",
     "reproduced_bugs",
     "resolve_scales",
+    "translate_configuration",
+    "translate_inputs",
     "v8_fgas_split",
 ]
 
@@ -212,6 +217,14 @@ NITRATE_CLOUD_EMISSIONS = ("NOx", "NH3", "SOx", "BC", "OC")
 
 DUST = f"{DIRECT}|Mineral Dust"
 NITRATE = f"{DIRECT}|NO3|Fossil"
+_PRESCRIBED_FORCING = (
+    *(f"{DIRECT}|{s}|{sector}" for s in ("SOx", "BC", "OC") for sector in SECTORS),
+    "Land-use Change",
+    DUST,
+    "Black Carbon on Snow",
+    "Solar",
+)
+"""Agents `prescribed_forcing` gives, in order."""
 
 AGENT_SCALES = {
     "Solar": "rf_solar_scale",
@@ -1676,13 +1689,10 @@ def _check_initial_file_value(
 
 
 def _check_prescribed(
-    v: Validator,
-    prescribed: Mapping[str, NDArray[np.float64]],
-    climate: Mapping[str, Any],
+    v: Validator, prescribed: Mapping[str, NDArray[np.float64]]
 ) -> None:
     for name, values in prescribed.items():
         v.finite(child(ERF, name), values)
-    v.finite("file_volcanic_rf", climate["subannual_forcing"]["values"])
 
 
 def natural_emissions(
@@ -1804,6 +1814,163 @@ def from_magicc7(  # noqa: PLR0913
     ``bugs`` names the MAGICC7 release whose known bugs to reproduce,
     or the names from `MAGICC7_BUGS` to reproduce, so ``()`` fixes them all.
     """
+    config, translation, native, prescribed = _translate(
+        time_axis,
+        emissions,
+        parameters=parameters,
+        input_files=input_files,
+        initial_concentrations=initial_concentrations,
+        convention=convention,
+        concentration_driven=concentration_driven,
+        bugs=bugs,
+    )
+    return config, _inputs(translation, native, prescribed)
+
+
+@dataclass(frozen=True)
+class Translation:
+    """What a MAGICC7 configuration fixes about a run's inputs, apart from emissions."""
+
+    time_axis: TimeAxis
+    parameters: Mapping[str, Any]
+    """MAGICC7 parameters, with every default and override resolved."""
+    input_files: Mapping[str, pr.AerosolHistory]
+    convention: Convention
+    bugs: str | Collection[str]
+
+    @property
+    def time(self) -> NDArray[np.float64]:
+        """The time axis values, the years the inputs are given for."""
+        return np.asarray(self.time_axis.values(), dtype=np.float64)
+
+
+def translate_configuration(  # noqa: PLR0913
+    time_axis: TimeAxis,
+    *,
+    natural_emissions: Mapping[str, float],
+    parameters: Mapping[str, Any] | None = None,
+    input_files: Mapping[str, pr.AerosolHistory] | None = None,
+    initial_concentrations: Mapping[str, float] | None = None,
+    convention: Convention | str = Convention.RSCM,
+    concentration_driven: bool = False,
+    bugs: str | Collection[str] = "7.5.3",
+) -> tuple[ModelConfig, Translation]:
+    """Translate the part of `from_magicc7` that no scenario's emissions change.
+
+    ``natural_emissions`` replaces the natural CH4 and N2O emissions
+    `from_magicc7` calculates from the emissions, see `natural_emissions`.
+    `translate_inputs` translates each scenario's emissions.
+    """
+    config, translation, _, _ = _translate(
+        time_axis,
+        None,
+        parameters=parameters,
+        input_files=input_files,
+        initial_concentrations=initial_concentrations,
+        convention=convention,
+        concentration_driven=concentration_driven,
+        bugs=bugs,
+        natural=natural_emissions,
+    )
+    return config, translation
+
+
+def translate_inputs(
+    translation: Translation, emissions: Mapping[str, ArrayLike]
+) -> Inputs:
+    """Return the inputs `from_magicc7` gives for ``emissions``, with its checks."""
+    t = translation
+    time, files = t.time, t.input_files
+    v = Validator()
+    data = _check_emissions(v, emissions, time, halocarbon_species())
+    v.raise_if_any()
+    _check_aerosol_extension(v, time, data, files)
+    v.raise_if_any()
+    native = _native(data, t.convention)
+    prescribed = prescribed_forcing(time, native, t.parameters, files)
+    _check_prescribed(v, prescribed)
+    v.raise_if_any()
+    return _inputs(t, native, prescribed)
+
+
+def input_layout(translation: Translation) -> dict[str, tuple[str, GridType]]:
+    """Return the unit and grid of each input `translate_inputs` gives."""
+    t = translation
+    p = t.parameters
+    scalar = GridType.Scalar
+    out = {
+        **{
+            child(EMISSIONS, gas): (MAGICC7_EMISSIONS_UNITS[gas], scalar)
+            for gas in ("CH4", "N2O", "NOx", "CO", "NMVOC")
+        },
+        **{
+            child(child(EMISSIONS, gas), sector): (MAGICC7_EMISSIONS_UNITS[gas], scalar)
+            for gas in ("CO2", "CH4", "NOx", "CO", "NMVOC")
+            for sector in SECTORS
+        },
+        **{
+            child(EMISSIONS, s): (emissions_unit(child(EMISSIONS, s)), scalar)
+            for s in halocarbon_species()
+        },
+    }
+    groups = _concentration_files(p)
+    for group, year in concentration_switch_years(t.time, p).items():
+        if year is not None:
+            out |= {
+                prescribed_input(child(ATMOSPHERIC_CONCENTRATIONS, name)): (
+                    CONCENTRATION_UNITS[group],
+                    scalar,
+                )
+                for name, _ in groups[group]
+            }
+    if nitrogen_parameters(p, t.bugs):
+        if p["ncycle_apply_ndep_from_emis"]:
+            out |= {
+                child(child(EMISSIONS, gas), sector): (
+                    MAGICC7_EMISSIONS_UNITS[gas],
+                    scalar,
+                )
+                for gas in ("NOx", "NH3")
+                for sector in SECTORS
+            }
+        else:
+            out[NITROGEN_FLUX_DEPOSITION] = ("Gt N/yr", scalar)
+        if not p["ncycle_apply_prognostic_nfix"]:
+            out[NITROGEN_FLUX_FIXATION] = ("Gt N/yr", scalar)
+    out |= {
+        child(child(EMISSIONS, gas), sector): (MAGICC7_EMISSIONS_UNITS[gas], scalar)
+        for gas in NITRATE_CLOUD_EMISSIONS
+        for sector in SECTORS
+    }
+    out |= {
+        child(OPTICAL_THICKNESS, species): ("1", GridType.FourBox)
+        for species in OPTICAL_THICKNESS_FILES.values()
+    }
+    out |= {
+        child(ERF, name): ("W/m^2", scalar if name == DUST else GridType.FourBox)
+        for name in _PRESCRIBED_FORCING
+    }
+    return out
+
+
+def _translate(  # noqa: PLR0913
+    time_axis: TimeAxis,
+    emissions: Mapping[str, ArrayLike] | None,
+    *,
+    parameters: Mapping[str, Any] | None,
+    input_files: Mapping[str, pr.AerosolHistory] | None,
+    initial_concentrations: Mapping[str, float] | None,
+    convention: Convention | str,
+    concentration_driven: bool,
+    bugs: str | Collection[str],
+    natural: Mapping[str, float] | None = None,
+) -> tuple[
+    ModelConfig,
+    Translation,
+    dict[str, NDArray[np.float64]],
+    dict[str, NDArray[np.float64]],
+]:
+    """`from_magicc7`, or without ``emissions`` only its configuration."""
     model.check_axis(time_axis)
     time = np.asarray(time_axis.values(), dtype=np.float64)
     given = dict(parameters or {})
@@ -1824,7 +1991,7 @@ def from_magicc7(  # noqa: PLR0913
     )
     _check_values(v, given, defaults["parameters"], p)
     species = halocarbon_species()
-    data = _check_emissions(v, emissions, time, species)
+    data = None if emissions is None else _check_emissions(v, emissions, time, species)
     v.check(
         time[0] == PREINDUSTRIAL_YEAR,
         IssueKind.OUT_OF_RANGE,
@@ -1840,14 +2007,14 @@ def from_magicc7(  # noqa: PLR0913
     v.raise_if_any()
     files = dict(input_files) if input_files is not None else _load_checked(v, p)
     _check_files(v, time, p, files)
-    _check_aerosol_extension(v, time, data, files)
+    if data is not None:
+        _check_aerosol_extension(v, time, data, files)
     v.raise_if_any()
     conc = {
         **file_initial_concentrations(time[0], p, files),
         **(initial_concentrations or {}),
     }
-    native = _native(data, convention)
-
+    native = {} if data is None else _native(data, convention)
     include = _included(bugs)
     climate = climate_parameters(p, files, time[0], time[-1], bugs)
     if p["out_sealevel"]:
@@ -1856,15 +2023,17 @@ def from_magicc7(  # noqa: PLR0913
             "scaling": p["slr_expansion_scaling"],
             "start_year": float(p["slr_expansion_startyear"]),
         }
-    prescribed = prescribed_forcing(time, native, p, files)
-    _check_prescribed(v, prescribed, climate)
+    prescribed = {} if data is None else prescribed_forcing(time, native, p, files)
+    _check_prescribed(v, prescribed)
+    v.finite("file_volcanic_rf", climate["subannual_forcing"]["values"])
     v.raise_if_any()
     agents = forcing_agents(p, time, prescribed, native)
     permafrost = {"include_permafrost": bool(p["pf_apply"])}
     switch = concentration_switch_years(time, p)
     nitrogen = nitrogen_parameters(p, bugs)
     source = "ncycle" if nitrogen and p["ncycle_apply_cn_initial_values"] else "co2"
-    natural = natural_emissions(time, native, p, files, Convention.MAGICC7)
+    if natural is None:
+        natural = natural_emissions(time, native, p, files, Convention.MAGICC7)
     components: dict[str, dict[str, Any]] = {
         "CH4Chemistry": {
             **permafrost,
@@ -1961,6 +2130,19 @@ def from_magicc7(  # noqa: PLR0913
         CARBON_POOL_DETRITUS: terrestrial["detritus_pool_pi"],
         CARBON_POOL_SOIL: terrestrial["soil_pool_pi"],
     }
+    config: ModelConfig = {"components": components, "initial_values": initial}
+    translation = Translation(time_axis, dict(p), files, Convention(convention), bugs)
+    return config, translation, native, prescribed
+
+
+def _inputs(
+    translation: Translation,
+    native: Mapping[str, NDArray[np.float64]],
+    prescribed: Mapping[str, NDArray[np.float64]],
+) -> Inputs:
+    t = translation
+    time, p, files = t.time, t.parameters, t.input_files
+    species = halocarbon_species()
     # In the units MAGICC's components declare, so reading them needs no conversion.
     inputs: Inputs = {
         **{
@@ -1984,13 +2166,12 @@ def from_magicc7(  # noqa: PLR0913
             for s, values in prescribed_concentrations(time, p, files).items()
         },
     }
-    if nitrogen:
+    if nitrogen_parameters(p, t.bugs):
         inputs |= nitrogen_inputs(time, native, p, files)
     inputs |= nitrate_cloud_inputs(time, native, files)
     inputs |= {child(ERF, name): (v, "W/m^2") for name, v in prescribed.items()}
 
-    config: ModelConfig = {"components": components, "initial_values": initial}
-    return config, inputs
+    return inputs
 
 
 def v8_fgas_split(config: ModelConfig) -> ModelConfig:
