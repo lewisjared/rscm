@@ -6,7 +6,7 @@ use crate::python::pool::{resolve_pool, PyThreadPool};
 use crate::python::template::{PyPatch, PyPrescribedLayout, PyScenario, PyTemplate};
 use crate::python::timeseries::{time_axis_repr, PyTimeAxis, Reduced};
 use crate::python::timeseries_collection::{extract_timeseries_data, PyTimeseriesCollection};
-use crate::python::PyRustComponent;
+use crate::python::{value_error, PyRustComponent};
 use crate::schema::VariableSchema;
 use crate::timeseries::{FloatValue, Time};
 use pyo3::exceptions::{PyException, PyRuntimeError, PyUserWarning, PyValueError};
@@ -230,10 +230,7 @@ impl PyModelBuilder {
 
     /// Plan the model once without its prescribed data, raising ValueError if it is inconsistent.
     fn compile(&self) -> PyResult<PyTemplate> {
-        self.0
-            .compile()
-            .map(PyTemplate)
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+        self.0.compile().map(PyTemplate).map_err(value_error)
     }
 
     /// Build the model, raising ValueError if it is inconsistent and warning about extrapolated data.
@@ -387,9 +384,7 @@ impl PyModel {
     ) -> PyResult<()> {
         let empty = model::Patch::new();
         let patch = patch.as_deref().map_or(&empty, |p| &p.0);
-        self.0
-            .reset(&scenario.0, patch)
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+        self.0.reset(&scenario.0, patch).map_err(value_error)
     }
 
     fn __reduce__<'py>(&self, py: Python<'py>) -> PyResult<Reduced<'py>> {

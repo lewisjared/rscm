@@ -465,6 +465,24 @@ def test_a_member_of_an_uncopyable_python_component_fails():
         template.instantiate(template.prepare(data))
 
 
+class InterruptingCopy(DictForcingReader):
+    def __deepcopy__(self, memo):
+        raise KeyboardInterrupt
+
+
+def test_an_interrupt_while_copying_a_component_stops_compile():
+    forcing = Timeseries(np.arange(5.0), AXIS, "W/m^2", InterpolationStrategy.Linear)
+    builder = (
+        ModelBuilder()
+        .with_time_axis(AXIS)
+        .with_component(InterruptingCopy())
+        .with_prescribed_variable("Forcing", forcing)
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        builder.compile()
+
+
 def test_branches_leave_their_record_unchanged():
     model = build(Counter())
     model.step()

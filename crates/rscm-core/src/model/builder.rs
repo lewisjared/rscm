@@ -1079,7 +1079,7 @@ impl ModelBuilder {
             timeseries_types: &timeseries_types,
             grid_weights: &self.grid_weights,
         })?;
-        Ok(Template::new(
+        Template::new(
             self.without_prescribed_data(),
             layout,
             time_axis,
@@ -1088,7 +1088,7 @@ impl ModelBuilder {
             collection,
             prescribed,
             step_plan,
-        ))
+        )
     }
 
     /// Check that every initial value names a model variable,

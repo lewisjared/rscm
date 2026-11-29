@@ -580,3 +580,64 @@ fn a_record_with_another_schema_or_grid_weights_fails_restore_naming_it() {
         "{err}"
     );
 }
+
+/// Counts its own solves, so members that share one instance see each other's steps.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Tally {
+    private: bool,
+    #[serde(skip)]
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[typetag::serde]
+impl Component for Tally {
+    fn definitions(&self) -> Vec<VariableDefinition> {
+        vec![
+            VariableDefinition::scalar_input("Emissions", "GtC / yr"),
+            VariableDefinition::scalar_output("Count", "1"),
+        ]
+    }
+
+    fn solve(&self, _: Time, _: Time, _: &InputState) -> RSCMResult<OutputState> {
+        let calls = self
+            .calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        Ok(HashMap::from([(
+            "Count".into(),
+            StateValue::Scalar(calls as FloatValue),
+        )]))
+    }
+
+    fn member_instance(&self) -> RSCMResult<Option<Arc<dyn Component>>> {
+        Ok(self.private.then(|| {
+            Arc::new(Tally {
+                private: true,
+                ..Tally::default()
+            }) as Arc<dyn Component>
+        }))
+    }
+}
+
+#[test]
+fn a_replacement_that_needs_its_own_instance_gets_one_per_member() {
+    let mut builder = ModelBuilder::new();
+    builder
+        .with_time_axis(time_axis())
+        .with_component(Arc::new(Tally::default()))
+        .with_prescribed_collection(scenario_data("GtC / yr"));
+    let template = builder.compile().unwrap();
+    let scenario = template.prepare(scenario_data("GtC / yr")).unwrap();
+    let mut patch = Patch::new();
+    patch.with_component(
+        "Tally",
+        Arc::new(Tally {
+            private: true,
+            ..Tally::default()
+        }),
+    );
+
+    let first = run(template.instantiate(&scenario, &patch).unwrap());
+    let second = run(template.instantiate(&scenario, &patch).unwrap());
+    assert_eq!(first, second);
+}

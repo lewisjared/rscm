@@ -170,6 +170,14 @@ impl From<RSCMError> for PyErr {
     }
 }
 
+/// A `ValueError` for `e`, except that an interrupt is raised unchanged.
+pub(crate) fn value_error(e: RSCMError) -> PyErr {
+    match e {
+        RSCMError::Interrupt(err) => err,
+        e => pyo3::exceptions::PyValueError::new_err(e.to_string()),
+    }
+}
+
 /// Resolve a Python sequence index against `len`, counting negative indices from the end.
 ///
 /// Returns `None` when the index is out of range.
