@@ -316,10 +316,10 @@ impl Template {
                 values: values.clone(),
                 unit: None,
             };
+            let data = collection.data_mut(slot);
+            let resolved = initial.resolve(name, data.unit(), data.grid())?;
             // Prescribed data supplies its own first value, as when building.
             if !filled.contains(&slot) {
-                let data = collection.data_mut(slot);
-                let resolved = initial.resolve(name, data.unit(), data.grid())?;
                 set_first(data, &resolved);
             }
             builder.with_initial_value(name.clone(), initial.values, None);

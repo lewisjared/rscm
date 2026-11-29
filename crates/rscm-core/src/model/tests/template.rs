@@ -250,6 +250,19 @@ fn a_patched_initial_value_for_an_unknown_variable_errors() {
 }
 
 #[test]
+fn a_patched_initial_value_of_the_wrong_grid_errors_on_a_prescribed_slot() {
+    let template = base().compile().unwrap();
+    let scenario = template.prepare(scenario_data("GtC / yr")).unwrap();
+    let mut patch = Patch::new();
+    patch.with_initial_grid_values("Emissions", vec![1.0, 2.0]);
+    let err = template
+        .instantiate(&scenario, &patch)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Emissions"), "{err}");
+}
+
+#[test]
 fn a_scenario_missing_a_variable_errors_at_prepare() {
     let template = base().compile().unwrap();
     let err = template
