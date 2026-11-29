@@ -3,6 +3,7 @@
 //! [`ModelBuilder::compile`] makes every structural decision into a [`Template`].
 //! [`Template::prepare`] converts a scenario's prescribed data into storage once,
 //! and [`Template::instantiate`] makes a [`Model`] from it with a [`Patch`] of per-member changes.
+//! [`Template::restore`] and [`Template::branch`] make one from a [`Record`] of the same structure.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,12 +17,29 @@ use crate::errors::{close_matches, RSCMError, RSCMResult};
 use crate::timeseries::{FloatValue, TimeAxis};
 use crate::timeseries_collection::{TimeseriesCollection, TimeseriesData, TimeseriesItem};
 
-use super::builder::{InitialValue, ModelBuilder, RegionValues};
+use super::builder::{component_type, InitialValue, ModelBuilder, RegionValues};
 use super::plan::StepPlan;
+use super::record::{Load, Record};
 use super::runtime::Model;
 use super::types::{CGraph, C};
 
 static NEXT_TEMPLATE: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+thread_local! {
+    static COMPILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn count_compile() {
+    COMPILES.with(|count| count.set(count.get() + 1));
+}
+
+/// How many times [`ModelBuilder::compile`] has run on this thread.
+#[cfg(test)]
+pub(super) fn compiles() -> usize {
+    COMPILES.with(|count| count.get())
+}
 
 /// The unit and grid of one prescribed variable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -414,6 +432,112 @@ impl Template {
             first_values,
         })
     }
+
+    /// Make a model from a record of a member of this template, with its components,
+    /// loading all its values and states.
+    ///
+    /// Returns the warnings [`Model::restore_with_warnings`] does.
+    /// Fails, naming the difference, unless the record's builder has this template's labels,
+    /// component types and definitions, time axis and prescribed layout.
+    /// Also fails as [`Model::restore_with_warnings`] does.
+    pub fn restore(&self, record: &Record) -> RSCMResult<(Model, Vec<String>)> {
+        let mut warnings = record.check_readable()?;
+        self.check_structure(&record.builder)?;
+        let differences = self.layout.differences(&record.builder.layout());
+        if !differences.is_empty() {
+            return Err(structure_mismatch(format!(
+                "its prescribed data differs, {}",
+                differences.join(", ")
+            )));
+        }
+        let scenario = self.prepare(record.builder.prescribed_variables.clone())?;
+        warnings.extend_from_slice(scenario.warnings());
+        let model = self.member_from(record, &scenario, &Patch::new(), Load::All)?;
+        Ok((model, warnings))
+    }
+
+    /// Make a model from a record with a new scenario, and a patch over the record's components,
+    /// keeping the record's values up to its step and its component states.
+    ///
+    /// Returns the warnings [`Model::branch_with_warnings`] does.
+    /// Fails as [`Self::restore`] does, except the record's prescribed data may have another layout.
+    pub fn branch(
+        &self,
+        scenario: &Scenario,
+        patch: &Patch,
+        record: &Record,
+    ) -> RSCMResult<(Model, Vec<String>)> {
+        let mut warnings = record.check_readable()?;
+        self.check_structure(&record.builder)?;
+        warnings.extend_from_slice(scenario.warnings());
+        let model = self.member_from(record, scenario, patch, Load::History)?;
+        Ok((model, warnings))
+    }
+
+    /// A member with the record's components, the patch applied over them, and the record loaded.
+    fn member_from(
+        &self,
+        record: &Record,
+        scenario: &Scenario,
+        patch: &Patch,
+        load: Load,
+    ) -> RSCMResult<Model> {
+        let saved = record.builder.snapshot()?;
+        let mut components: BTreeMap<String, C> = saved
+            .labelled_components()
+            .map(|(label, component)| (label.to_string(), component.clone()))
+            .collect();
+        components.extend(patch.components.clone());
+        let member = Patch {
+            components,
+            initial_values: patch.initial_values.clone(),
+        };
+        self.instantiate(scenario, &member)?
+            .load_record(record, load)
+    }
+
+    /// Fail, naming the first difference, unless `builder` has this template's components and time axis.
+    fn check_structure(&self, builder: &ModelBuilder) -> RSCMResult<()> {
+        let ours: Vec<_> = self.builder.labelled_components().collect();
+        let theirs: Vec<_> = builder.labelled_components().collect();
+        let labels = |components: &[(&str, &C)]| {
+            let labels: Vec<&str> = components.iter().map(|(label, _)| *label).collect();
+            labels.join(", ")
+        };
+        if labels(&ours) != labels(&theirs) {
+            return Err(structure_mismatch(format!(
+                "its components are labelled {}, the template's {}",
+                labels(&theirs),
+                labels(&ours)
+            )));
+        }
+        for ((label, expected), (_, actual)) in ours.iter().zip(&theirs) {
+            let (expected_type, actual_type) = (component_type(expected), component_type(actual));
+            if expected_type != actual_type {
+                return Err(structure_mismatch(format!(
+                    "'{label}' is a {}, the template's is a {}",
+                    actual_type.1, expected_type.1
+                )));
+            }
+            let definitions = (expected.definitions(), actual.definitions());
+            if let Some(detail) = definitions_difference(&definitions.0, &definitions.1) {
+                return Err(structure_mismatch(format!(
+                    "component '{label}' differs, {detail}"
+                )));
+            }
+        }
+        let same_axis = builder
+            .time_axis()
+            .is_some_and(|axis| axis.bounds() == self.time_axis.bounds());
+        if !same_axis {
+            return Err(structure_mismatch("its time axis differs".to_string()));
+        }
+        Ok(())
+    }
+}
+
+fn structure_mismatch(detail: String) -> RSCMError {
+    RSCMError::Error(format!("The record does not match the template: {detail}"))
 }
 
 /// Fail unless a replacement for `label` declares exactly the definitions of the component it replaces.
@@ -422,8 +546,21 @@ fn check_same_definitions(
     existing: &[VariableDefinition],
     replacement: &[VariableDefinition],
 ) -> RSCMResult<()> {
+    match definitions_difference(existing, replacement) {
+        None => Ok(()),
+        Some(detail) => Err(RSCMError::Error(format!(
+            "Component '{label}' cannot be replaced by one with other definitions, {detail}"
+        ))),
+    }
+}
+
+/// How `replacement` differs from `existing`, or `None` when they are the same.
+fn definitions_difference(
+    existing: &[VariableDefinition],
+    replacement: &[VariableDefinition],
+) -> Option<String> {
     if existing == replacement {
-        return Ok(());
+        return None;
     }
     let differs = |a: &[VariableDefinition], b: &[VariableDefinition]| {
         a.iter().find(|d| !b.contains(d)).map(|d| d.name.clone())
@@ -435,9 +572,7 @@ fn check_same_definitions(
         (Some(name), _) | (None, Some(name)) => format!("its definition of '{name}' differs"),
         (None, None) => "its definitions are in another order".to_string(),
     };
-    Err(RSCMError::Error(format!(
-        "Component '{label}' cannot be replaced by one with other definitions, {detail}"
-    )))
+    Some(detail)
 }
 
 fn set_first(data: &mut TimeseriesData, values: &[FloatValue]) {

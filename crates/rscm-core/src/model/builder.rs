@@ -121,6 +121,14 @@ pub struct ModelBuilder {
     missing_prescribed_allowed: bool,
 }
 
+/// The type of a component, by its serialised tag and its Rust name.
+pub(super) fn component_type(component: &C) -> (&'static str, String) {
+    (
+        component.typetag_name(),
+        Model::extract_component_name(component),
+    )
+}
+
 /// Check weights suit a grid: one per region of a four-box or hemispheric grid,
 /// accepted by its `try_with_weights`.
 pub fn check_grid_weights(grid: GridType, weights: &[f64]) -> Result<(), String> {
@@ -460,6 +468,13 @@ impl ModelBuilder {
 
     /// Replace the component labelled `label` with another of the same type, returning its index.
     pub(crate) fn replace_component(&mut self, label: &str, component: C) -> RSCMResult<usize> {
+        let index = self.check_replacement(label, &component)?;
+        self.components[index] = component;
+        Ok(index)
+    }
+
+    /// The index of the component labelled `label`, failing unless `component` has its type.
+    pub(crate) fn check_replacement(&self, label: &str, component: &C) -> RSCMResult<usize> {
         let index = self.labels.iter().position(|l| l == label).ok_or_else(|| {
             RSCMError::Error(format!(
                 "No component is labelled '{label}', the labels are {}",
@@ -467,16 +482,19 @@ impl ModelBuilder {
             ))
         })?;
         let existing = &self.components[index];
-        let type_name = |c: &C| (c.typetag_name(), Model::extract_component_name(c));
-        if type_name(existing) != type_name(&component) {
+        if component_type(existing) != component_type(component) {
             return Err(RSCMError::Error(format!(
                 "Component '{label}' has type {}, so it cannot be replaced by a {}",
-                type_name(existing).1,
-                type_name(&component).1
+                component_type(existing).1,
+                component_type(component).1
             )));
         }
-        self.components[index] = component;
         Ok(index)
+    }
+
+    /// Each component with its label, in the order added.
+    pub(super) fn labelled_components(&self) -> impl Iterator<Item = (&str, &C)> {
+        self.labels.iter().map(String::as_str).zip(&self.components)
     }
 
     /// Supply prescribed data for a variable, on any grid, replacing any earlier data for it.
@@ -701,6 +719,8 @@ impl ModelBuilder {
     /// Does everything [`Self::build`] does except store prescribed data,
     /// of which it uses only the layout, or the one given to [`Self::with_prescribed_layout`].
     pub fn compile(&self) -> RSCMResult<Template> {
+        #[cfg(test)]
+        super::template::count_compile();
         use crate::spatial::ScalarRegion;
 
         let time_axis = self.time_axis.clone().ok_or(RSCMError::MissingTimeAxis)?;
