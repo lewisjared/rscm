@@ -1,5 +1,9 @@
 """Calibrating over a compiled template with `Runner`."""
 
+import _thread
+import threading
+import time
+
 import numpy as np
 import pytest
 
@@ -227,3 +231,21 @@ def test_an_interrupt_in_a_member_is_raised(estimator, space):
         else:
             point = PointEstimator(parameters, built, likelihood, target)
             point.optimise(Optimiser.random_search(), n_samples=4, seed=0)
+
+
+@pytest.mark.parametrize("estimator", ["sampler", "point"])
+def test_a_pending_signal_stops_the_calibration(estimator, template, scenario, space):
+    built = runner(template, scenario, space, n_threads=2)
+    parameters, likelihood, target = calibration()
+    timer = threading.Timer(0.2, _thread.interrupt_main)
+    timer.start()
+    start = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        if estimator == "sampler":
+            sampler = EnsembleSampler(parameters, built, likelihood, target)
+            sampler.run(1_000_000, WalkerInit.from_prior(), n_walkers=4, seed=0)
+        else:
+            point = PointEstimator(parameters, built, likelihood, target)
+            point.optimise(Optimiser.random_search(), n_samples=2_000_000, seed=0)
+    timer.join()
+    assert time.monotonic() - start < 30

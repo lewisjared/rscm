@@ -10,6 +10,7 @@ use crate::{Error, Result};
 use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
+use rscm_core::errors::RSCMError;
 use rscm_core::python::parameter_space::PyParameterSpace;
 use rscm_core::python::pool::resolve_pool;
 use rscm_core::python::template::{PyScenario, PyTemplate};
@@ -387,6 +388,14 @@ impl PyRunner {
     pub(crate) fn take_interrupt(&self) -> Option<PyErr> {
         self.0.take_interrupt().map(PyErr::from)
     }
+
+    /// Keep a pending signal's exception, as the factory runner does before each proposal,
+    /// so the runner's next run stops.
+    fn check_signals(&self) {
+        if let Err(err) = Python::attach(|py| py.check_signals()) {
+            self.0.convert_error(RSCMError::Interrupt(err));
+        }
+    }
 }
 
 /// Either runner an estimator accepts from Python.
@@ -417,14 +426,20 @@ impl ModelRunner for AnyRunner {
     fn run(&self, parameters: &[f64]) -> Result<ModelOutput> {
         match self {
             Self::Factory(runner) => runner.run(parameters),
-            Self::Template(runner) => runner.0.run(parameters),
+            Self::Template(runner) => {
+                runner.check_signals();
+                runner.0.run(parameters)
+            }
         }
     }
 
     fn run_batch(&self, parameter_sets: &[Vec<f64>]) -> Vec<Result<ModelOutput>> {
         match self {
             Self::Factory(runner) => runner.run_batch(parameter_sets),
-            Self::Template(runner) => runner.0.run_batch(parameter_sets),
+            Self::Template(runner) => {
+                runner.check_signals();
+                runner.0.run_batch(parameter_sets)
+            }
         }
     }
 }

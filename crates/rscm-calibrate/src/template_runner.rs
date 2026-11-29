@@ -111,8 +111,8 @@ impl TemplateRunner {
             .map_err(|e| Error::ModelError(e.to_string()))
     }
 
-    /// Convert a member's error, keeping an interrupt to re-raise.
-    fn member_error(&self, error: RSCMError) -> Error {
+    /// Convert a member's error, keeping an interrupt to re-raise and stop later runs.
+    pub fn convert_error(&self, error: RSCMError) -> Error {
         match error {
             RSCMError::Interrupt(_) => {
                 let message = error.to_string();
@@ -196,7 +196,7 @@ impl ModelRunner for TemplateRunner {
                     }
                     for (member, (index, error)) in members.iter().zip(failed).enumerate() {
                         results[*index] = Some(match error {
-                            Some(error) => Err(self.member_error(error)),
+                            Some(error) => Err(self.convert_error(error)),
                             None => Ok(self.member_output(&ensemble, member)),
                         });
                     }
