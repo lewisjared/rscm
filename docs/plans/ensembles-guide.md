@@ -221,10 +221,13 @@ result.to_xarray()      # scenario × member × variable × time
 result.to_scmrun()      # for openscm-runner and pyam
 ```
 
-The runner compiles once, prepares each scenario once,
-makes a patch per row and runs every scenario and member pair in Rust across all cores.
-Each member is reduced to the requested outputs on its worker thread and then dropped,
-so memory grows with the outputs, not with the number of members.
+The runner compiles once per group of members that share their structure parameters,
+and prepares each scenario once per group and per value of any scenario parameter.
+With only value parameters, as in AR6, that is one compile and one prepare per scenario.
+It then makes a patch per row and runs every scenario and member pair in Rust across all cores.
+Each member is reduced to the requested outputs on its worker thread and then dropped.
+The result still grows with members times outputs,
+but no member's full model state is kept once it has run.
 
 ### A calibration
 
@@ -271,8 +274,9 @@ model = template.instantiate(scenario, patch, start=record)
 ```
 
 This also replaces branching.
-Starting from a record with a different scenario or patch runs the rest of the period with new inputs,
-keeping everything before the record as it was:
+Starting from a record with a different scenario or patch runs the rest of the period with new inputs.
+Every value up to the record's step comes from the record, prescribed values included,
+so the new scenario's data is only used from that step on:
 
 ```python
 historical_record = model.checkpoint()   # after running to 2015
