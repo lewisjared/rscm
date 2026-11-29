@@ -169,10 +169,10 @@ Only the `Model` a runner steps is mutable.
 There is no stateful ensemble object, because it would hide which invariant holds and could not be shared.
 
 ```python
-spec: ModelSpec = magicc.spec(structure)
+spec: ModelSpec = magicc7.spec(structure)
 template: Template = spec.compile(time_axis)
-scenario: Scenario = template.prepare(magicc.inputs(spec, emissions))
-patches: PatchSet = magicc.parameters(spec).patches(ar6_table)
+scenario: Scenario = template.prepare(magicc7.inputs(spec, emissions))
+patches: PatchSet = magicc7.parameters(spec).patches(ar6_table)
 model: Model = template.instantiate(scenario, patches[0])
 model.run()
 record: Record = model.checkpoint()
@@ -255,7 +255,7 @@ This is a breaking release.
 
 - `rscm.magicc.full.from_magicc7`, `emissions_driven.setup_model` and `concentration_driven.setup_model`
   become the MAGICC adapter.
-  MAGICC7 parameter translation moves out of `full.py` into its own module, in Python,
+  MAGICC7 parameter translation moves out of `full.py` into `rscm.magicc.magicc7`, in Python,
   which builds every member's patch from a table in one pass.
   Scenario translation stays with the adapter's `inputs`.
 - `rscm.fair.setup_model` and `rscm.fair.run_ensemble` become the FaIR adapter and a formatter.
@@ -270,25 +270,25 @@ This is a breaking release.
 
 ## Settled decisions
 
-- **MAGICC7 parameters are translated in Python**, in a standalone module rather than in `full.py`.
+- **MAGICC7 parameters are translated in Python**, in `rscm.magicc.magicc7` rather than in `full.py`.
   Only translations that profiling shows are slow move to Rust.
 - **`ModelSpec` is extended, `ModelSetup` is replaced**, as above.
+- **Names.** Adapter, spec, template, scenario, parameter space, patch, member and runner
+  are defined in the [glossary](https://github.com/lewisjared/rscm/blob/main/GLOSSARY.md).
+  `ParameterSpace` describes the parameters a model accepts, unlike `ParameterSet`, a calibration prior.
+  `Scenario` is prescribed data prepared on a template's time axis, not scenario data in general.
 
 ## Open decisions
 
 - **Slow path policy.** Error by default with a list of the offending parameters, or group automatically.
   The plan groups automatically for fixed ensembles and errors for calibration.
-- **Names.** Adapter, template, scenario, patch, member and parameter space need glossary entries,
-  and must not clash with `ParameterSet`, which already names a calibration prior.
-  The MAGICC7 translation module needs a name.
 - **Output format.** A dense array plus formatters, or a record per member for small ensembles.
 
 ## Slices
 
 Each slice is a PR with its own parity test, bitwise against today's path.
 
-0. **Modeller's guide.** Agree [the guide](ensembles-guide.md) and the names in it,
-   then add the terms to the glossary.
+0. **Modeller's guide.** Agree [the guide](ensembles-guide.md) and add its terms to the glossary.
 1. **Template and instantiate.** Compile a `ModelBuilder` once and instantiate it with a patch
    of component parameters, checking that definitions are unchanged.
    Measure the build saving on MAGICC and FaIR.

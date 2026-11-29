@@ -95,7 +95,7 @@ When a rule and the code disagree, fix one of them in the same PR.
 - One quantity has one field name across models: `deep_ocean_efficacy`, `ocean_heat_transfer`.
 - `efficacy` alone means forcing efficacy, so ocean heat uptake efficacy is `deep_ocean_efficacy`.
 - A field's doc comment names its MAGICC7 or FaIR key: ``(MAGICC7 `RF_EFFICACY_APPLY`)``.
-- The runner maps source keys to fields in one table: `CLIMATE_PARAMETERS` in `rscm.magicc.full`.
+- One table maps source keys to fields: `CLIMATE_PARAMETERS` in `rscm.magicc.full`.
 
 ## Variable names
 

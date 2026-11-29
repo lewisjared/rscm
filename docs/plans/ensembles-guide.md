@@ -3,7 +3,8 @@
 This guide describes the proposed way to run any RSCM model, from one run to an AR6 ensemble or a calibration.
 None of it exists yet.
 The design and its slices are in [the ensemble plan](ensembles.md).
-Names may still change, and the code below shows the intended shape rather than a final API.
+The terms are defined in the [glossary](https://github.com/lewisjared/rscm/blob/main/GLOSSARY.md).
+The code below shows the intended shape rather than a final API.
 
 ## The idea
 
@@ -310,7 +311,7 @@ On free-threaded Python (3.14t) that limit goes away.
 | Adapter | What a model provides: a spec from its configuration, scenario inputs and a parameter space |
 | Spec | A description of a model's components and configuration, as plain data |
 | Template | A compiled spec: wired up, checked, with no data, shared by every member |
-| Scenario | Prescribed data checked and placed on a template's time axis |
+| Scenario | Prescribed data checked and placed on a template's time axis, not scenario data in general |
 | Parameter space | The parameters a model accepts, each with its kind, unit and default |
 | Patch | One member's parameter values, ready to apply to a template |
 | Member | A template, a scenario and a patch, made into a `Model` |
