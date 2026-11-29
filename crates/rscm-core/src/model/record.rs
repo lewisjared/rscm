@@ -15,7 +15,7 @@ pub const RECORD_FORMAT: u32 = 1;
 
 /// A model's spec and state at one step: a checkpoint mid-run, or the output of a finished run.
 ///
-/// Restoring rebuilds the model from `builder`, then loads the saved values and states into it.
+/// Restoring compiles `builder` into a template, then loads the saved values and states into a member of it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Record {
     /// The layout version, [`RECORD_FORMAT`] when written.
@@ -63,6 +63,19 @@ fn check_format(format: u32) -> RSCMResult<()> {
 }
 
 impl Record {
+    /// Fail unless this rscm reads the record's format, returning a warning if another version wrote it.
+    pub(super) fn check_readable(&self) -> RSCMResult<Vec<String>> {
+        check_format(self.format)?;
+        let version = env!("CARGO_PKG_VERSION");
+        if self.rscm == version {
+            return Ok(Vec::new());
+        }
+        Ok(vec![format!(
+            "The record was written by rscm {}, this is rscm {version}, so results may differ",
+            self.rscm
+        )])
+    }
+
     /// Serialise the record as JSON.
     pub fn to_json(&self) -> RSCMResult<String> {
         serde_json::to_string(self)
@@ -85,7 +98,7 @@ pub(crate) fn read_error(what: &str, err: serde_json::Error) -> RSCMError {
 
 /// How the saved values are loaded into the rebuilt model.
 #[derive(Clone, Copy)]
-enum Load {
+pub(super) enum Load {
     /// Every step is the record's.
     All,
     /// Steps up to the branch point are the record's, later ones the rebuilt model's.
@@ -138,7 +151,7 @@ impl Model {
     /// Fails if the record's format differs, or if the rebuilt model stores a different set of variables,
     /// or any in another unit, grid or timeseries type.
     pub fn restore_with_warnings(record: &Record) -> RSCMResult<(Model, Vec<String>)> {
-        Self::rebuild(record, &record.builder.snapshot()?, Load::All)
+        record.builder.compile()?.restore(record)
     }
 
     /// Rebuild a model from a record with new future prescribed data or component parameters,
@@ -161,7 +174,7 @@ impl Model {
         record: &Record,
         branch: Branch,
     ) -> RSCMResult<(Model, Vec<String>)> {
-        let mut builder = record.builder.snapshot()?;
+        let mut builder = (*record.builder).clone();
         let inputs = builder.prescribed_inputs();
         for item in branch.prescribed.iter() {
             let name = &item.name;
@@ -179,36 +192,24 @@ impl Model {
             let state = saved_state(record, &label)?;
             check_state(&label, component.as_ref(), state.as_ref(), "branch from")?;
         }
-        Self::rebuild(record, &builder, Load::History)
+        let template = builder.compile()?;
+        let scenario = template.prepare(builder.prescribed_variables)?;
+        template.branch_compiled(&scenario, record)
     }
 
-    fn rebuild(
-        record: &Record,
-        builder: &ModelBuilder,
-        load: Load,
-    ) -> RSCMResult<(Model, Vec<String>)> {
-        check_format(record.format)?;
-        let mut warnings = Vec::new();
-        let version = env!("CARGO_PKG_VERSION");
-        if record.rscm != version {
-            warnings.push(format!(
-                "The record was written by rscm {}, this is rscm {version}, so results may differ",
-                record.rscm
-            ));
-        }
-        let (mut model, build_warnings) = builder.build_with_warnings()?;
-        warnings.extend(build_warnings);
-        model.check_storage(record)?;
-        if record.time_index >= model.timeseries_len() {
+    /// Load a record's values and states into this model, which has just been instantiated.
+    pub(super) fn load_record(mut self, record: &Record, load: Load) -> RSCMResult<Model> {
+        self.check_storage(record)?;
+        if record.time_index >= self.timeseries_len() {
             return Err(RSCMError::Error(format!(
                 "The record is at step {}, past the end of its time axis",
                 record.time_index
             )));
         }
-        model.load_values(record, load);
-        model.load_states(record)?;
-        model.time_index = record.time_index;
-        Ok((model, warnings))
+        self.load_values(record, load);
+        self.load_states(record)?;
+        self.time_index = record.time_index;
+        Ok(self)
     }
 
     /// Fail unless the model stores the record's variables in the same unit, grid and timeseries type.

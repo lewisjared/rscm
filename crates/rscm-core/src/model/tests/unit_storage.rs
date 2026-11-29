@@ -22,7 +22,7 @@ struct Producer {
     value: FloatValue,
 }
 
-#[typetag::serde]
+#[typetag::serde(name = "UnitStorageProducer")]
 impl Component for Producer {
     fn definitions(&self) -> Vec<VariableDefinition> {
         vec![VariableDefinition::new(
@@ -45,7 +45,7 @@ struct Consumer {
     unit: String,
 }
 
-#[typetag::serde]
+#[typetag::serde(name = "UnitStorageConsumer")]
 impl Component for Consumer {
     fn definitions(&self) -> Vec<VariableDefinition> {
         vec![
@@ -426,4 +426,40 @@ fn the_latest_initial_value_for_a_name_wins() {
 
     assert_eq!(build(true), vec![1.0, 2.0, 3.0, 4.0]);
     assert_eq!(build(false), vec![1000.0; 4]);
+}
+
+#[test]
+fn a_branch_may_change_a_producer_unit_the_schema_fixes_storage_for() {
+    let mut builder = ModelBuilder::new();
+    builder
+        .with_time_axis(TimeAxis::from_values(Array::range(2020.0, 2023.0, 1.0)))
+        .with_schema(schema())
+        .with_component(Arc::new(Producer {
+            unit: "W/m^2".to_string(),
+            value: 1.0,
+        }))
+        .with_component(Arc::new(Consumer {
+            unit: "W/m^2".to_string(),
+        }));
+    let mut model = builder.build().unwrap();
+    model.step();
+    let record = model.checkpoint().unwrap();
+
+    let branch = crate::model::Branch {
+        parameters: [(
+            "Producer".to_string(),
+            Arc::new(Producer {
+                unit: "kW/m^2".to_string(),
+                value: 0.002,
+            }) as crate::model::types::C,
+        )]
+        .into(),
+        ..Default::default()
+    };
+    let mut branched = Model::branch(&record, branch).unwrap();
+    branched.run();
+
+    let ts = branched.timeseries().get_by_name("Forcing").unwrap();
+    let last = ts.data.as_scalar().unwrap().at_scalar(2).unwrap();
+    assert!(is_close!(last, 2.0), "got {last}");
 }

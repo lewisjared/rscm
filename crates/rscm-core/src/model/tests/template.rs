@@ -6,7 +6,7 @@ use crate::component::{
 };
 use crate::errors::RSCMResult;
 use crate::interpolate::strategies::{InterpolationStrategy, PreviousStrategy};
-use crate::model::{Model, ModelBuilder, Patch};
+use crate::model::{template, Branch, Model, ModelBuilder, Patch, Record};
 use crate::spatial::ScalarGrid;
 use crate::state::{FourBoxSlice, StateValue};
 use crate::timeseries::{FloatValue, Time, TimeAxis, Timeseries};
@@ -335,7 +335,7 @@ fn a_member_checkpoint_restores_and_runs_on_bitwise() {
         member.step();
     }
     let json = member.checkpoint().unwrap().to_json().unwrap();
-    let record = crate::model::Record::from_json(&json).unwrap();
+    let record = Record::from_json(&json).unwrap();
     let mut restored = Model::restore(&record).unwrap();
     assert_eq!(restored.time_index(), 4);
     restored.run();
@@ -407,4 +407,176 @@ fn a_reset_to_another_templates_scenario_errors_and_changes_nothing() {
     assert!(err.to_string().contains("another template"), "{err}");
     assert_eq!(member.time_index(), 3);
     assert_eq!(bits(&member), before);
+}
+
+/// A member of `template` patched to a faster rate and warmer start, stepped four times.
+fn member_record(template: &crate::model::Template) -> Record {
+    let scenario = template.prepare(scenario_data("GtC / yr")).unwrap();
+    let mut patch = Patch::new();
+    patch
+        .with_component(
+            "Fast",
+            Arc::new(Pile {
+                rate: 3.0,
+                unit: "GtC".into(),
+            }),
+        )
+        .with_initial_grid_values("Heat", vec![1.0, 2.0, 3.0, 4.0]);
+    let mut member = template.instantiate(&scenario, &patch).unwrap();
+    for _ in 0..4 {
+        member.step();
+    }
+    Record::from_json(&member.checkpoint().unwrap().to_json().unwrap()).unwrap()
+}
+
+#[test]
+fn restoring_into_a_template_equals_model_restore_bitwise_without_compiling() {
+    let template = base().compile().unwrap();
+    let record = member_record(&template);
+
+    let compiles = template::compiles();
+    let (restored, warnings) = template.restore(&record).unwrap();
+    assert_eq!(template::compiles(), compiles);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(restored.time_index(), 4);
+
+    assert_eq!(run(restored), run(Model::restore(&record).unwrap()));
+}
+
+#[test]
+fn branching_through_a_template_equals_model_branch_bitwise() {
+    let template = base().compile().unwrap();
+    let record = member_record(&template);
+    let mut doubled = TimeseriesCollection::new();
+    let values: Vec<FloatValue> = (0..10).map(|i| i as FloatValue).collect();
+    doubled.add_timeseries(
+        "Emissions".into(),
+        Timeseries::new(
+            Array1::from(values).insert_axis(Axis(1)),
+            time_axis(),
+            ScalarGrid,
+            "GtC / yr".to_string(),
+            InterpolationStrategy::from(PreviousStrategy::new(true)),
+        ),
+    );
+    let scenario = template.prepare(doubled.clone()).unwrap();
+
+    let (branched, _) = template.branch(&scenario, &Patch::new(), &record).unwrap();
+    let expected = Model::branch(
+        &record,
+        Branch {
+            prescribed: doubled,
+            ..Branch::default()
+        },
+    )
+    .unwrap();
+
+    let branched = run(branched);
+    assert_eq!(branched, run(expected));
+    assert_ne!(branched, run(Model::restore(&record).unwrap()));
+}
+
+#[test]
+fn a_record_with_another_label_fails_restore_naming_it() {
+    let template = base().compile().unwrap();
+    let mut other = ModelBuilder::new();
+    other
+        .with_time_axis(time_axis())
+        .with_component_as(
+            "Slow",
+            Arc::new(Pile {
+                rate: 2.0,
+                unit: "GtC".into(),
+            }),
+        )
+        .with_component(Arc::new(Warm { gain: 0.25 }))
+        .with_prescribed_collection(scenario_data("GtC / yr"))
+        .with_initial_values(HashMap::from([("Stock".to_string(), 1.0)]))
+        .with_initial_grid_values(HashMap::from([("Heat".to_string(), vec![0.0; 4])]));
+    let record = other.build().unwrap().checkpoint().unwrap();
+
+    let err = template.restore(&record).unwrap_err().to_string();
+    assert!(
+        err.starts_with("The record does not match the template: its components are labelled Slow"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_record_with_another_definition_fails_restore_naming_it() {
+    let template = base().compile().unwrap();
+    let mut other = base();
+    other
+        .replace_component(
+            "Fast",
+            Arc::new(Pile {
+                rate: 2.0,
+                unit: "MtC".into(),
+            }),
+        )
+        .unwrap();
+    let record = other.build().unwrap().checkpoint().unwrap();
+
+    let err = template.restore(&record).unwrap_err().to_string();
+    assert_eq!(
+        err,
+        "The record does not match the template: \
+         component 'Fast' differs, its definition of 'Stock' differs"
+    );
+}
+
+#[test]
+fn a_record_with_another_prescribed_layout_fails_restore_naming_the_variable() {
+    let template = base().compile().unwrap();
+    let mut other = base();
+    other.with_prescribed_collection(scenario_data("MtC / yr"));
+    let record = other.build().unwrap().checkpoint().unwrap();
+
+    let err = template.restore(&record).unwrap_err().to_string();
+    assert!(
+        err.contains("its prescribed data differs") && err.contains("'Emissions' is in 'MtC / yr'"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_record_with_other_lags_fails_restore_and_branch_naming_them() {
+    let mut lagged = base();
+    lagged.with_lag_for("Stock", "Warm");
+    let template = lagged.compile().unwrap();
+    let record = member_record(&base().compile().unwrap());
+
+    let expected = "The record does not match the template: \
+                    its lags are none, the template's 'Stock' for 'Warm'";
+    let err = template.restore(&record).unwrap_err().to_string();
+    assert_eq!(err, expected);
+    let scenario = template.prepare(scenario_data("GtC / yr")).unwrap();
+    let err = template
+        .branch(&scenario, &Patch::new(), &record)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(err, expected);
+}
+
+#[test]
+fn a_record_with_another_schema_or_grid_weights_fails_restore_naming_it() {
+    let template = base().compile().unwrap();
+
+    let mut schema = base();
+    schema.with_schema(crate::schema::VariableSchema::new().variable("Stock", "GtC"));
+    let record = member_record(&schema.compile().unwrap());
+    let err = template.restore(&record).unwrap_err().to_string();
+    assert!(err.ends_with("its schema's 'Stock' differs"), "{err}");
+
+    let mut weighted = base();
+    weighted.with_grid_weights(
+        crate::component::GridType::FourBox,
+        vec![0.4, 0.3, 0.2, 0.1],
+    );
+    let record = member_record(&weighted.compile().unwrap());
+    let err = template.restore(&record).unwrap_err().to_string();
+    assert!(
+        err.ends_with("its weights for the four_box grid differ"),
+        "{err}"
+    );
 }

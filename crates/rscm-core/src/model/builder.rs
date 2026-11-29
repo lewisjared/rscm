@@ -121,6 +121,14 @@ pub struct ModelBuilder {
     missing_prescribed_allowed: bool,
 }
 
+/// The type of a component, by its serialised tag and its Rust name.
+pub(super) fn component_type(component: &C) -> (&'static str, String) {
+    (
+        component.typetag_name(),
+        Model::extract_component_name(component),
+    )
+}
+
 /// Check weights suit a grid: one per region of a four-box or hemispheric grid,
 /// accepted by its `try_with_weights`.
 pub fn check_grid_weights(grid: GridType, weights: &[f64]) -> Result<(), String> {
@@ -460,6 +468,13 @@ impl ModelBuilder {
 
     /// Replace the component labelled `label` with another of the same type, returning its index.
     pub(crate) fn replace_component(&mut self, label: &str, component: C) -> RSCMResult<usize> {
+        let index = self.check_replacement(label, &component)?;
+        self.components[index] = component;
+        Ok(index)
+    }
+
+    /// The index of the component labelled `label`, failing unless `component` has its type.
+    pub(crate) fn check_replacement(&self, label: &str, component: &C) -> RSCMResult<usize> {
         let index = self.labels.iter().position(|l| l == label).ok_or_else(|| {
             RSCMError::Error(format!(
                 "No component is labelled '{label}', the labels are {}",
@@ -467,16 +482,74 @@ impl ModelBuilder {
             ))
         })?;
         let existing = &self.components[index];
-        let type_name = |c: &C| (c.typetag_name(), Model::extract_component_name(c));
-        if type_name(existing) != type_name(&component) {
+        if component_type(existing) != component_type(component) {
             return Err(RSCMError::Error(format!(
                 "Component '{label}' has type {}, so it cannot be replaced by a {}",
-                type_name(existing).1,
-                type_name(&component).1
+                component_type(existing).1,
+                component_type(component).1
             )));
         }
-        self.components[index] = component;
         Ok(index)
+    }
+
+    /// Each component with its label, in the order added.
+    pub(super) fn labelled_components(&self) -> impl Iterator<Item = (&str, &C)> {
+        self.labels.iter().map(String::as_str).zip(&self.components)
+    }
+
+    /// How `other`'s lags, schema or grid weights differ from this builder's, or `None` when they match.
+    pub(super) fn coupling_difference(&self, other: &ModelBuilder) -> Option<String> {
+        if self.lagged_variables != other.lagged_variables
+            || self.lagged_edges != other.lagged_edges
+        {
+            let lags = |builder: &ModelBuilder| {
+                let variables = builder.lagged_variables.iter().map(|v| format!("'{v}'"));
+                let edges = (builder.lagged_edges.iter())
+                    .map(|(variable, consumer)| format!("'{variable}' for '{consumer}'"));
+                let lags: Vec<String> = variables.chain(edges).collect();
+                if lags.is_empty() {
+                    "none".to_string()
+                } else {
+                    lags.join(", ")
+                }
+            };
+            return Some(format!(
+                "its lags are {}, the template's {}",
+                lags(other),
+                lags(self)
+            ));
+        }
+        if self.schema != other.schema {
+            let empty = VariableSchema::default();
+            let (ours, theirs) = (
+                self.schema.as_ref().unwrap_or(&empty),
+                other.schema.as_ref().unwrap_or(&empty),
+            );
+            let differs = |a: &VariableSchema, b: &VariableSchema| {
+                let variables = (a.variables.iter())
+                    .filter(|(name, v)| b.variables.get(*name) != Some(*v))
+                    .map(|(name, _)| name);
+                let aggregates = (a.aggregates.iter())
+                    .filter(|(name, v)| b.aggregates.get(*name) != Some(*v))
+                    .map(|(name, _)| name);
+                variables.chain(aggregates).min().cloned()
+            };
+            let name = differs(ours, theirs).or_else(|| differs(theirs, ours));
+            return Some(match name {
+                Some(name) => format!("its schema's '{name}' differs"),
+                None => "its schema differs".to_string(),
+            });
+        }
+        if self.grid_weights != other.grid_weights {
+            let grid = [GridType::FourBox, GridType::Hemispheric]
+                .into_iter()
+                .find(|grid| self.grid_weights.get(grid) != other.grid_weights.get(grid));
+            return Some(match grid {
+                Some(grid) => format!("its weights for the {grid} grid differ"),
+                None => "its grid weights differ".to_string(),
+            });
+        }
+        None
     }
 
     /// Supply prescribed data for a variable, on any grid, replacing any earlier data for it.
@@ -701,6 +774,8 @@ impl ModelBuilder {
     /// Does everything [`Self::build`] does except store prescribed data,
     /// of which it uses only the layout, or the one given to [`Self::with_prescribed_layout`].
     pub fn compile(&self) -> RSCMResult<Template> {
+        #[cfg(test)]
+        super::template::count_compile();
         use crate::spatial::ScalarRegion;
 
         let time_axis = self.time_axis.clone().ok_or(RSCMError::MissingTimeAxis)?;
