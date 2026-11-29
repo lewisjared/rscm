@@ -1,17 +1,22 @@
 """Compiling a model once and instantiating members from it."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
 from rscm.core import (
+    GridType,
     InterpolationStrategy,
     Patch,
     PrescribedLayout,
     Template,
+    TimeAxis,
     Timeseries,
     TimeseriesCollection,
 )
 from rscm.example_components import LinearConcentration
+from rscm.magicc import CH4OxidationBuilder
 from rscm.spec import ComponentSpec, ModelSpec
 
 EMISSIONS = "Emissions|CO2"
@@ -158,6 +163,31 @@ def test_reset_fails_for_another_templates_scenario(spec, template, time_axis):
     assert member.current_time() == time_axis.values()[1]
 
 
+def test_a_reset_whose_hook_fails_leaves_the_model_at_its_first_step():
+    time_axis = TimeAxis.from_values(np.arange(2000.0, 2006.0))
+    data = TimeseriesCollection()
+    for name, unit in [
+        ("Atmospheric Concentrations|CH4", "ppb"),
+        ("Lifetime|CH4|OH", "yr"),
+        ("Emissions|CH4|Fossil", "Mt CH4/yr"),
+        ("Emissions|CH4|Biosphere", "Mt CH4/yr"),
+    ]:
+        values = np.full(len(time_axis), 10.0)
+        series = Timeseries(values, time_axis, unit, InterpolationStrategy.Previous)
+        data.add_timeseries(name, series)
+    spec = ModelSpec(components={"Oxidation": ComponentSpec(CH4OxidationBuilder)})
+    template = spec.compile(time_axis, PrescribedLayout.of(data))
+    scenario = template.prepare(data)
+    member = template.instantiate(scenario)
+    member.run()
+
+    unset = Patch(initial_values={"Atmospheric Burden|CH4|Natural": float("nan")})
+    with pytest.raises(ValueError, match="Missing initial value"):
+        member.reset(scenario, unset)
+    assert not member.finished()
+    assert member.current_time() == time_axis.values()[0]
+
+
 def test_restore_continues_a_member(template, time_axis):
     scenario = template.prepare(collection(**{EMISSIONS: emissions(time_axis)}))
     patch = Patch(components={"Carbon": LinearConcentration(airborne_fraction=0.3)})
@@ -180,6 +210,18 @@ def test_restore_fails_for_another_structure(time_axis, template):
     )
     with pytest.raises(ValueError, match="components are labelled Other"):
         template.restore(record)
+
+
+def test_restore_and_branch_fail_for_other_grid_weights(spec, template, time_axis):
+    data = collection(**{EMISSIONS: emissions(time_axis)})
+    weighted = replace(spec, grid_weights={GridType.FourBox: [0.4, 0.3, 0.2, 0.1]})
+    weighted = weighted.compile(time_axis, PrescribedLayout.of(data))
+    record = template.instantiate(template.prepare(data)).checkpoint()
+    match = "its weights for the four_box grid differ"
+    with pytest.raises(ValueError, match=match):
+        weighted.restore(record)
+    with pytest.raises(ValueError, match=match):
+        weighted.branch(weighted.prepare(data), None, record)
 
 
 def test_branch_keeps_the_history_and_takes_the_new_scenario(template, time_axis):

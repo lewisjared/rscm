@@ -1074,6 +1074,8 @@ class Model:
         ValueError
             As `Template.instantiate` does, leaving the model unchanged,
             including for a scenario another template prepared.
+            A failing initialise hook instead leaves the model at its first step
+            with the patch applied and the hooks partly run.
         """
 
 @final
@@ -1161,7 +1163,8 @@ class Template:
         ValueError
             If another template prepared the scenario,
             an initial value names an unknown variable,
-            or a replacement component has another type or other definitions.
+            or a replacement component has another type, other definitions
+            or initialises other variables.
         """
     def restore(self, record: Record) -> Model:
         """
@@ -1173,8 +1176,8 @@ class Template:
         Raises
         ------
         ValueError
-            If the record's components, time axis or prescribed layout
-            differ from the template's, naming the difference,
+            If the record's components, time axis, lags, schema, grid weights
+            or prescribed layout differ from the template's, naming the difference,
             or as `Model.restore` does.
         """
     def branch(self, scenario: Scenario, patch: Patch | None, record: Record) -> Model:
