@@ -256,9 +256,19 @@ impl Patch {
 
     /// Set a variable's initial value in every region, in the unit the template stores it in.
     pub fn with_initial_value(&mut self, name: impl Into<String>, value: FloatValue) -> &mut Self {
+        self.with_initial_value_in(name, value, None)
+    }
+
+    /// Set a variable's initial value in every region, in `unit` or the stored unit when `None`.
+    pub(super) fn with_initial_value_in(
+        &mut self,
+        name: impl Into<String>,
+        value: FloatValue,
+        unit: Option<String>,
+    ) -> &mut Self {
         let values = RegionValues::Uniform(value);
         self.initial_values
-            .insert(name.into(), InitialValue { values, unit: None });
+            .insert(name.into(), InitialValue { values, unit });
         self
     }
 
@@ -393,14 +403,15 @@ impl Template {
     ///
     /// Fails, naming the parameter, for an unknown name, a kind other than [`Value`](super::ParameterKind::Value),
     /// a parameter with no targets, a pointer that does not resolve or holds no number,
-    /// a value that is not an integer for an integer field, or a Python component.
+    /// a value that is not an integer for an integer field, a Python component,
+    /// or an initial value of a variable the template does not have.
     /// A rebuilt component is deserialised, so a constructor's checks of its parameters do not run.
     pub fn patch(
         &self,
         space: &ParameterSpace,
         values: &[(&str, FloatValue)],
     ) -> RSCMResult<Patch> {
-        super::parameters::patch(&self.builder, space, values)
+        super::parameters::patch(&self.builder, &self.collection, space, values)
     }
 
     /// Make a model at its first step from `scenario`, with `patch` applied.

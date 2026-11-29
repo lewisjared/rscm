@@ -124,6 +124,14 @@ fn space() -> ParameterSpace {
         .with_parameter(
             Parameter::new("stranger", ParameterKind::Value, 0.0)
                 .with_target("Nobody", "/rates/gain"),
+        )
+        .with_parameter(
+            Parameter::new("start", ParameterKind::Value, 0.0)
+                .with_initial_value("Fast Stock")
+                .with_target("Fast", "/rates/offset"),
+        )
+        .with_parameter(
+            Parameter::new("nowhere", ParameterKind::Value, 0.0).with_initial_value("Fast Stok"),
         );
     space
 }
@@ -250,6 +258,65 @@ fn a_parameter_with_no_targets_errors() {
     assert_eq!(
         err.to_string(),
         "Parameter 'idle' has no targets, so a patch cannot set it"
+    );
+}
+
+#[test]
+fn initial_values_patch_members_as_a_hand_built_patch_does() {
+    let template = template();
+    let scenario = template.prepare(scenario_data()).unwrap();
+    let patch = template.patch(&space(), &[("start", 1.5)]).unwrap();
+
+    let mut expected = Patch::new();
+    expected
+        .with_initial_value("Fast Stock", 1.5)
+        .with_component("Fast", accrue("Fast Stock", 2.0, 1.5));
+    let expected = bits(template.instantiate(&scenario, &expected).unwrap());
+    assert_ne!(
+        bits(template.instantiate(&scenario, &Patch::new()).unwrap()),
+        expected
+    );
+    assert_eq!(
+        bits(template.instantiate(&scenario, &patch).unwrap()),
+        expected
+    );
+}
+
+#[test]
+fn initial_values_take_the_unit_the_builder_gives() {
+    let in_units = |stock: FloatValue| {
+        let mut builder = builder(
+            accrue("Fast Stock", 2.0, 0.0),
+            accrue("Slow Stock", 0.5, 0.0),
+        );
+        builder.with_initial_values_in_units(HashMap::from([(
+            "Fast Stock".to_string(),
+            (stock, "MtC".to_string()),
+        )]));
+        builder
+    };
+    let mut space = ParameterSpace::new();
+    space.with_parameter(
+        Parameter::new("start", ParameterKind::Value, 0.0).with_initial_value("Fast Stock"),
+    );
+    let template = in_units(0.0).compile().unwrap();
+    let scenario = template.prepare(scenario_data()).unwrap();
+    let patch = template.patch(&space, &[("start", 1500.0)]).unwrap();
+    assert_eq!(
+        bits(template.instantiate(&scenario, &patch).unwrap()),
+        bits(in_units(1500.0).build().unwrap())
+    );
+}
+
+#[test]
+fn an_initial_value_of_an_unknown_variable_errors() {
+    let err = error(&[("nowhere", 1.0)]);
+    assert!(
+        err.contains("'nowhere'")
+            && err.contains("'Fast Stok'")
+            && err.contains("not a model variable")
+            && err.contains("Fast Stock"),
+        "{err}"
     );
 }
 
