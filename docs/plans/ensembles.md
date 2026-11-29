@@ -1,0 +1,203 @@
+# Run every ensemble through one staged interface
+
+## Outcome
+
+Every model runs through the same four stages, split by what invalidates their work:
+the model's structure, a scenario, a member's parameter values, and the run.
+MAGICC, FaIR and any mixed Python and Rust model implement only the low-level stages.
+Three runners sit on top and call those stages in the same way for every model:
+
+- A single run, for inspecting one model.
+- A fixed ensemble, such as AR6, with every member known up front.
+- Calibration, where an MCMC sampler proposes new parameter values between batches.
+
+Work that holds across a run happens once, and may be slow and in Python.
+Work that changes per member is a parameter patch applied in Rust, with no Python and no rebuild.
+A member that breaks an invariant takes an explicit slower path rather than silently paying for it.
+
+This replaces the current entry points, listed under [Removed entry points](#removed-entry-points).
+
+## Why
+
+Today each model's setup runs in Python for every member, and redoes the scenario work each time.
+
+| Entry point | Per member, in Python | Parallel |
+| --- | --- | --- |
+| `full.from_magicc7`, `emissions_driven.setup_model`, `ModelSetup.run` | everything | no |
+| `rscm.spec.run_all` | each setup | build and run only, prep holds the GIL |
+| `rscm.fair.run_ensemble` | `_setup_model` per configuration and scenario | as `run_all` |
+| `Model.branch` | component replacement, then a full rebuild | no |
+| Python `ModelRunner` | the factory call | no, the factory sits behind a mutex |
+| `DefaultModelRunner` | none | yes, but only from Rust |
+
+Measured on an AR6 MAGICC member, release build:
+
+- Python setup takes about 8 ms, the Rust build 2.3 ms and the run about 20 ms.
+- Python setup caps threads at about 110 members/s, so a 16-process pool (about 400/s) wins.
+- All 126 translated inputs are the same for every AR6 member.
+  Only 9 component configurations and 3 initial values differ.
+
+So most per-member work is scenario work that does not need repeating,
+and the rest is a few parameter values that Rust could apply directly.
+
+## Stages and their invariants
+
+| Stage | Done once per | Produces | Invalidated by | May use Python |
+| --- | --- | --- | --- | --- |
+| Compile | model structure | template | a structure parameter, the time axis | yes |
+| Prepare | template and scenario | scenario | a scenario parameter, new inputs | yes |
+| Patch | member | patch | a value parameter | only for Python components |
+| Run | member | outputs | | only for Python components |
+
+- **Compile** turns the structural configuration into a template:
+  the components, their definitions, the coupling plan, the schema, storage layout, units and lags.
+  It is the expensive part of today's Rust build (planning and unit parsing are over half of it).
+- **Prepare** validates a scenario once and puts its prescribed data on the time axis,
+  with any scenario constants derived from it.
+  Every member shares the result read-only.
+- **Patch** maps one member's parameter values onto component parameters and initial values.
+  Instantiating the template with a scenario and a patch clones the storage, applies the patch,
+  runs each component's initialise hook and returns a model ready to run.
+- **Run** steps the model and reduces it, on the worker thread, to the outputs the runner asked for.
+
+### Parameter kinds
+
+Each model declares the kind of every parameter it accepts, which fixes the stage it invalidates.
+
+- **Value**: changes a component parameter or initial value only, such as climate sensitivity.
+  It is the fast path.
+- **Scenario**: changes prepared prescribed data, such as FaIR's `forcing_scale` on prescribed forcing.
+- **Structure**: changes the components or their definitions,
+  such as MAGICC7 switch years that decide which halocarbons are concentration driven.
+
+Runners hold the invariants their use needs:
+
+- A fixed ensemble groups members by their structure and scenario parameters,
+  compiling and preparing once per group, and reports how many groups it made.
+- Calibration holds structure and scenario fixed for the whole chain.
+  Sampling a scenario or structure parameter is an error unless the caller opts into the slow path,
+  which re-prepares or recompiles per member.
+
+Instantiating checks that a patch leaves every component's definitions unchanged,
+so a mis-declared parameter fails loudly instead of corrupting storage.
+
+## Low-level interface
+
+Each model provides an adapter.
+The core owns everything else: instantiate, initialise, run, reduce and scheduling.
+
+```python
+class Adapter(Protocol):
+    def compile(self, structure: Mapping[str, Any], time_axis: TimeAxis) -> Template: ...
+    def prepare(self, template: Template, inputs: Inputs) -> Scenario: ...
+    def parameters(self, template: Template) -> ParameterSpace: ...
+```
+
+- `Template`, `Scenario` and `Patch` are Rust objects.
+  Python sees them as opaque handles, so the fast path never converts them back.
+- `ParameterSpace` lists each parameter's name, kind, default and mapping.
+  A mapping is either a table entry (component label, field, optional scale and offset)
+  that Rust applies, or a model-specific Rust translator for parameters that need computing.
+  A Python callable is the fallback, for models still prototyping, and costs the GIL per member.
+- `ParameterSpace.patches(table)` builds every member's patch from a table of values in one call,
+  so a fixed ensemble crosses into Rust once.
+- The same `Adapter` works for a model written partly in Python.
+  A Python component's patch builds a fresh instance per member, as `rscm.spec` already does,
+  so members never share a mutable Python object.
+  That part of the run holds the GIL, which free-threaded Python removes.
+
+### Initialise hooks
+
+Initial values that depend on parameters move from Python setup into the components, in Rust.
+Today these are:
+
+- ClimateUDEB's initial state, from the first total forcing.
+- The first F-gas forcing (`_first_fgas_forcing`), a halocarbon solve at the first time bound.
+- The split of the CH4 burden between sources.
+- The initial forcing that ForcingAggregation computes.
+- FaIR's starting forcing totals and energy balance state.
+
+A hook reads the component's parameters and the prepared scenario at the first time bound,
+and writes the initial values it owns.
+The hooks run in instantiate, in the order of the coupling plan.
+
+## Runners
+
+All three are model-agnostic and live in rscm-core, with Python wrappers.
+
+```python
+model = rscm.run_one(adapter, structure, inputs, time_axis, parameters=...)
+
+result = rscm.run_ensemble(
+    adapter, structure, {"ssp245": inputs, ...}, time_axis,
+    members=parameter_table, outputs=[...], n_threads=32,
+)
+
+runner = rscm.calibrate.Runner(
+    adapter, structure, inputs, time_axis, parameters=[...], outputs=[...],
+)
+sampler = EnsembleSampler(runner, ...)
+```
+
+- `run_one` goes through the same stages and returns the full model for inspection.
+  It replaces `from_magicc7`, `setup_model` and `ModelSetup.run`,
+  so single runs exercise the same code as ensembles.
+- `run_ensemble` runs every scenario and member on one Rust pool, with the GIL released.
+  It writes the requested outputs into a dense array (scenario, member, variable, time)
+  and never makes a Python object per member.
+  FaIR's xarray layout and a MAGICC-style table are formatters over that array.
+  Outputs must be named: 100k AR6 members with every variable would need about 100 GB.
+- `calibrate.Runner` implements `ModelRunner` in Rust over a template, a scenario and a parameter space.
+  `run_batch` patches and runs in parallel, which the Python factory runner cannot do.
+
+## Removed entry points
+
+This is a breaking release.
+
+- `rscm.magicc.full.from_magicc7`, `emissions_driven.setup_model` and `concentration_driven.setup_model`
+  become the MAGICC adapter.
+  Their translation code stays as its internals, split into structure, scenario and parameter parts.
+- `rscm.fair.setup_model` and `rscm.fair.run_ensemble` become the FaIR adapter and a formatter.
+- `rscm.spec.run_all`, `run_builders` and the public `ModelSetup.run` go,
+  replaced by `run_ensemble` and `run_one`.
+  Whether `ModelSpec` and `ModelSetup` stay public, as the way to write an adapter, is open.
+- The Python `ModelRunner` factory and `DefaultModelRunner` become `calibrate.Runner`.
+- `scripts/bench_ensemble.py` runs through `run_ensemble`.
+
+`Model.checkpoint`, `restore` and `branch` stay, because restarting a run is a separate concern.
+`branch` can later rebuild from a template instead of the builder snapshot.
+
+## Open decisions
+
+- **Translating MAGICC7 parameters.** The plan builds patches in bulk in Python
+  and ports to Rust only the translations profiling shows are slow.
+  Porting all of `full.py` to Rust is the alternative, and is not needed for the fast path.
+- **Slow path policy.** Error by default with a list of the offending parameters, or group automatically.
+  The plan groups automatically for fixed ensembles and errors for calibration.
+- **Names.** Adapter, template, scenario, patch and parameter space need glossary entries,
+  and must not clash with `ParameterSet`, which already names a calibration prior.
+- **Output format.** A dense array plus formatters, or a record per member for small ensembles.
+
+## Slices
+
+Each slice is a PR with its own parity test, bitwise against today's path.
+
+1. **Template and instantiate.** Compile a `ModelBuilder` once and instantiate it with a patch
+   of component parameters, checking that definitions are unchanged.
+   Measure the build saving on MAGICC and FaIR.
+2. **Initialise hooks.** Move the MAGICC and FaIR parameter-dependent initial values into components.
+3. **Adapters.** MAGICC and FaIR adapters with declared parameter kinds,
+   splitting `from_magicc7` and FaIR setup into compile, prepare and parameters.
+4. **`run_ensemble`.** Pool scheduling over scenarios and members, dense output, formatters,
+   and AR6 throughput as the done condition.
+5. **`calibrate.Runner`.** Parallel `run_batch` over a template,
+   used by `EnsembleSampler` and `PointEstimator`.
+6. **`run_one` and removal.** Move docs, notebooks and tests to the runners and delete the old entry points.
+
+## Expected gain
+
+Instantiating a template should take well under a millisecond,
+against about 10 ms of Python setup and build today.
+That leaves the 20 ms run on every core, all in Rust with one shared copy of the scenario.
+On 32 cores that is about 1,500 AR6 members/s in theory, against about 400 for a 16-process pool now.
+This is an estimate, and slice 1 measures the first part of it.
