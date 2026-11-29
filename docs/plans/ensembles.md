@@ -198,6 +198,8 @@ Each slice is a PR with its own parity test, bitwise against today's path.
 
 Instantiating a template should take well under a millisecond,
 against about 10 ms of Python setup and build today.
-That leaves the 20 ms run on every core, all in Rust with one shared copy of the scenario.
-On 32 cores that is about 1,500 AR6 members/s in theory, against about 400 for a 16-process pool now.
-This is an estimate, and slice 1 measures the first part of it.
+That takes CPU per AR6 member from about 30 ms to about 20 ms, all in Rust.
+Against a process pool on the same cores that is about 1.5x per core,
+with one shared copy of each scenario and no process start-up.
+Against threads today, which Python setup caps at about 110 members/s, it removes the cap.
+These are estimates, and slice 1 measures the first part of them.
