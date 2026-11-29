@@ -12,10 +12,10 @@ use std::collections::HashMap;
 use crate::component::{GridType, TimeseriesType, VariableDefinition, VariableRole};
 use crate::errors::{RSCMError, RSCMResult};
 use crate::schema::VariableSchema;
-use crate::timeseries_collection::TimeseriesCollection;
 use crate::units::{self, Unit};
 
 use super::plan::{GridConversion, UnitConversion};
+use super::template::PrescribedLayout;
 use super::types::{ResolvedVariable, TransformDirection};
 
 /// Each reader's unit conversion, keyed by its label and the variable.
@@ -40,7 +40,7 @@ pub(crate) fn resolve_storage(
     schema: Option<&VariableSchema>,
     labels: &[String],
     component_defs: &[(Vec<VariableDefinition>, Vec<VariableDefinition>)],
-    prescribed: &TimeseriesCollection,
+    prescribed: &PrescribedLayout,
 ) -> RSCMResult<Storage> {
     let mut definitions: HashMap<String, ResolvedVariable> = HashMap::new();
     let mut stored_by: HashMap<String, String> = HashMap::new();
@@ -57,10 +57,10 @@ pub(crate) fn resolve_storage(
                 continue;
             }
             let mut resolved = ResolvedVariable::from_definition(def);
-            let source = match prescribed.get_data(&def.name) {
-                Some(data) => {
-                    set_unit(&mut resolved, data.unit());
-                    resolved.grid = data.grid();
+            let source = match prescribed.get(&def.name) {
+                Some(layout) => {
+                    set_unit(&mut resolved, &layout.unit);
+                    resolved.grid = layout.grid;
                     "the prescribed data is".to_string()
                 }
                 None => format!("its first consumer {label} declares"),
