@@ -8,7 +8,7 @@ use crate::{
 };
 
 use super::{
-    into_py_err, likelihood::PyGaussianLikelihood, model_runner::PyModelRunner,
+    into_py_err, likelihood::PyGaussianLikelihood, model_runner::AnyRunner,
     parameter_set::PyParameterSet, target::PyTarget, warn_failures,
 };
 
@@ -141,7 +141,7 @@ impl PyOptimisationResult {
 /// ```
 #[pyclass(name = "PointEstimator")]
 pub struct PyPointEstimator {
-    inner: PointEstimator<PyModelRunner, PyGaussianLikelihood>,
+    inner: PointEstimator<AnyRunner, PyGaussianLikelihood>,
 }
 
 #[pymethods]
@@ -161,7 +161,7 @@ impl PyPointEstimator {
     #[new]
     fn new(
         parameters: PyParameterSet,
-        runner: PyModelRunner,
+        runner: AnyRunner,
         likelihood: PyGaussianLikelihood,
         target: PyTarget,
     ) -> PyResult<Self> {
@@ -235,9 +235,10 @@ impl PyPointEstimator {
         seed: Option<u64>,
     ) -> PyResult<PyOptimisationResult> {
         self.inner.runner().take_interrupt();
-        let result = self
-            .inner
-            .optimise(optimiser.inner, n_samples, seed)
+        let inner = &mut self.inner;
+        // Released so pool workers running Python components can take the GIL.
+        let result = py
+            .detach(|| inner.optimise(optimiser.inner, n_samples, seed))
             .map_err(|e| into_py_err(e, self.inner.runner()))?;
         warn_failures(py, &result.failures)?;
 

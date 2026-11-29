@@ -29,10 +29,7 @@ impl PyThreadPool {
 }
 
 /// The pool to run on: `pool` if given, a new pool of `n_threads` threads, or the shared default.
-pub(crate) fn resolve_pool(
-    n_threads: Option<usize>,
-    pool: Option<&PyThreadPool>,
-) -> PyResult<Pool> {
+pub fn resolve_pool(n_threads: Option<usize>, pool: Option<&PyThreadPool>) -> PyResult<Pool> {
     match (n_threads, pool) {
         (Some(_), Some(_)) => Err(PyValueError::new_err("pass n_threads or pool, not both")),
         (_, Some(pool)) => Ok(pool.0.clone()),

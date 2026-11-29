@@ -8,7 +8,7 @@ use pyo3::prelude::*;
 
 use super::chain::PyChain;
 use super::likelihood::PyGaussianLikelihood;
-use super::model_runner::PyModelRunner;
+use super::model_runner::AnyRunner;
 use super::parameter_set::PyParameterSet;
 use super::target::PyTarget;
 use super::{into_py_err, warn_failures};
@@ -215,7 +215,7 @@ fn into_py_chain(
     py: Python<'_>,
     chain: crate::Result<Chain>,
     raised: Option<PyErr>,
-    runner: &PyModelRunner,
+    runner: &AnyRunner,
 ) -> PyResult<PyChain> {
     if let Some(err) = raised {
         runner.take_interrupt();
@@ -314,7 +314,7 @@ fn into_py_chain(
 /// Chain : MCMC chain with convergence diagnostics
 #[pyclass(name = "EnsembleSampler")]
 pub struct PyEnsembleSampler {
-    sampler: EnsembleSampler<PyModelRunner, PyGaussianLikelihood>,
+    sampler: EnsembleSampler<AnyRunner, PyGaussianLikelihood>,
 }
 
 impl PyEnsembleSampler {
@@ -365,7 +365,7 @@ impl PyEnsembleSampler {
     #[new]
     fn new(
         parameters: PyParameterSet,
-        runner: PyModelRunner,
+        runner: AnyRunner,
         likelihood: PyGaussianLikelihood,
         target: PyTarget,
     ) -> PyResult<Self> {
@@ -654,7 +654,7 @@ impl PyEnsembleSampler {
     #[staticmethod]
     fn with_stretch_parameter(
         parameters: PyParameterSet,
-        runner: PyModelRunner,
+        runner: AnyRunner,
         likelihood: PyGaussianLikelihood,
         target: PyTarget,
         a: f64,

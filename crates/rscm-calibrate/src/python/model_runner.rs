@@ -1,13 +1,18 @@
 //! Python bindings for ModelRunner.
 //!
-//! This module provides a Python-callable model runner that wraps a Python function.
+//! This module provides a Python-callable model runner that wraps a Python function,
+//! and one that runs members of a compiled template.
 
 use crate::likelihood::{ModelOutput, VariableOutput};
 use crate::model_runner::ModelRunner;
+use crate::template_runner::TemplateRunner;
 use crate::{Error, Result};
 use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
+use rscm_core::python::parameter_space::PyParameterSpace;
+use rscm_core::python::pool::resolve_pool;
+use rscm_core::python::template::{PyScenario, PyTemplate};
 use std::sync::{Arc, Mutex};
 
 /// Python wrapper for ModelRunner trait.
@@ -318,5 +323,108 @@ impl ModelRunner for PyModelRunner {
                 }
             })
             .collect()
+    }
+}
+
+/// Runs members of one template and scenario, patched by parameter name, in parallel batches.
+///
+/// The template is compiled and the scenario prepared once, so a proposal costs a patch and a run.
+/// Each output's values are taken as its global mean for a grid variable, skipping NaN.
+///
+/// Raises ValueError for a parameter not in `space` or whose kind is not Value,
+/// for an output the template does not store, or for a scenario another template prepared.
+#[pyclass(name = "Runner", frozen)]
+#[derive(Clone)]
+pub struct PyRunner(Arc<TemplateRunner>);
+
+#[pymethods]
+impl PyRunner {
+    #[new]
+    #[pyo3(signature = (template, scenario, space, *, parameters, outputs, n_threads = None))]
+    fn new(
+        py: Python<'_>,
+        template: PyRef<'_, PyTemplate>,
+        scenario: PyRef<'_, PyScenario>,
+        space: PyRef<'_, PyParameterSpace>,
+        parameters: Vec<String>,
+        outputs: Vec<String>,
+        n_threads: Option<usize>,
+    ) -> PyResult<Self> {
+        let pool = resolve_pool(n_threads, None)?;
+        let (template, scenario, space) = (template.0.clone(), scenario.0.clone(), space.0.clone());
+        // Released because checking the outputs starts pool workers, which take the GIL.
+        py.detach(|| TemplateRunner::new(template, scenario, space, parameters, outputs, pool))
+            .map(|runner| Self(Arc::new(runner)))
+            .map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
+    #[getter]
+    fn parameter_names(&self) -> Vec<String> {
+        self.0.parameter_names().to_vec()
+    }
+
+    #[getter]
+    fn output_variables(&self) -> Vec<String> {
+        self.0.outputs().to_vec()
+    }
+
+    #[getter]
+    fn n_threads(&self) -> usize {
+        self.0.n_threads()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "Runner(parameter_names={:?}, output_variables={:?}, n_threads={})",
+            self.0.parameter_names(),
+            self.0.outputs(),
+            self.0.n_threads()
+        )
+    }
+}
+
+impl PyRunner {
+    pub(crate) fn take_interrupt(&self) -> Option<PyErr> {
+        self.0.take_interrupt().map(PyErr::from)
+    }
+}
+
+/// Either runner an estimator accepts from Python.
+#[derive(FromPyObject, Clone)]
+pub enum AnyRunner {
+    Factory(PyModelRunner),
+    Template(PyRunner),
+}
+
+impl AnyRunner {
+    /// Take the interrupt raised during the last run, if any.
+    pub(crate) fn take_interrupt(&self) -> Option<PyErr> {
+        match self {
+            Self::Factory(runner) => runner.take_interrupt(),
+            Self::Template(runner) => runner.take_interrupt(),
+        }
+    }
+}
+
+impl ModelRunner for AnyRunner {
+    fn parameter_names(&self) -> &[String] {
+        match self {
+            Self::Factory(runner) => ModelRunner::parameter_names(runner),
+            Self::Template(runner) => runner.0.parameter_names(),
+        }
+    }
+
+    fn run(&self, parameters: &[f64]) -> Result<ModelOutput> {
+        match self {
+            Self::Factory(runner) => runner.run(parameters),
+            Self::Template(runner) => runner.0.run(parameters),
+        }
+    }
+
+    fn run_batch(&self, parameter_sets: &[Vec<f64>]) -> Vec<Result<ModelOutput>> {
+        match self {
+            Self::Factory(runner) => runner.run_batch(parameter_sets),
+            Self::Template(runner) => runner.0.run_batch(parameter_sets),
+        }
     }
 }

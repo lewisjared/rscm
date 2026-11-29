@@ -94,6 +94,7 @@ pub mod point_estimator;
 pub mod python;
 pub mod sampler;
 pub mod target;
+pub mod template_runner;
 #[cfg(test)]
 mod test_support;
 
@@ -105,6 +106,7 @@ pub use parameter_set::ParameterSet;
 pub use point_estimator::PointEstimator;
 pub use sampler::{Chain, EnsembleSampler, ProgressInfo, SamplerState, StretchMove, WalkerInit};
 pub use target::{Observation, Target, VariableTarget};
+pub use template_runner::TemplateRunner;
 
 /// Result type for calibration operations.
 pub type Result<T> = std::result::Result<T, Error>;

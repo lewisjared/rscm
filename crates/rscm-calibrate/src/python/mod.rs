@@ -25,14 +25,14 @@ pub mod target;
 pub use chain::PyChain;
 pub use distribution::{PyBound, PyDistribution, PyLogNormal, PyNormal, PyUniform};
 pub use likelihood::PyGaussianLikelihood;
-pub use model_runner::PyModelRunner;
+pub use model_runner::{AnyRunner, PyModelRunner, PyRunner};
 pub use parameter_set::PyParameterSet;
 pub use point_estimator::{PyOptimisationResult, PyOptimiser, PyPointEstimator};
 pub use sampler::{PyEnsembleSampler, PyProgressInfo, PyWalkerInit};
 pub use target::{PyObservation, PyTarget, PyVariableTarget};
 
 /// Convert a calibration error, re-raising the runner's KeyboardInterrupt or SystemExit unchanged.
-pub(crate) fn into_py_err(error: Error, runner: &PyModelRunner) -> PyErr {
+pub(crate) fn into_py_err(error: Error, runner: &AnyRunner) -> PyErr {
     runner
         .take_interrupt()
         .unwrap_or_else(|| PyValueError::new_err(error.to_string()))
@@ -78,6 +78,7 @@ pub fn calibrate(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Model runner
     m.add_class::<PyModelRunner>()?;
+    m.add_class::<PyRunner>()?;
 
     // Likelihood
     m.add_class::<PyGaussianLikelihood>()?;

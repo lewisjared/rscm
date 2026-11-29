@@ -30,6 +30,7 @@ from rscm._lib.calibrate import (
     # Point estimation
     PointEstimator,
     ProgressInfo,
+    Runner,
     Target,
     # Distributions for parameter priors
     Uniform,
@@ -88,6 +89,7 @@ __all__ = [
     # Point estimation
     "PointEstimator",
     "ProgressInfo",
+    "Runner",
     "Target",
     # Distributions
     "Uniform",
