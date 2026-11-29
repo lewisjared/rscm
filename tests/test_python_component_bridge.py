@@ -16,10 +16,12 @@ from rscm.core import (
     InterpolationStrategy,
     Model,
     ModelBuilder,
+    Patch,
     PythonComponent,
     Record,
     TimeAxis,
     Timeseries,
+    TimeseriesCollection,
     VariableDefinition,
     VariableRole,
     VariableSchema,
@@ -387,6 +389,112 @@ def test_record_snapshots_mutable_python_components():
 
     np.testing.assert_array_equal(first.timeseries()["Out"].values(), expected)
     np.testing.assert_array_equal(second.timeseries()["Out"].values(), expected)
+
+
+def counter_template():
+    template = (
+        ModelBuilder()
+        .with_time_axis(AXIS)
+        .with_component(Counter())
+        .with_prescribed_variable("Emissions|CO2", emissions())
+        .compile()
+    )
+    data = TimeseriesCollection()
+    data.add_timeseries("Emissions|CO2", emissions())
+    return template, template.prepare(data)
+
+
+def counter_reference():
+    reference = build(Counter())
+    reference.run()
+    return reference.timeseries()["Out"].values()
+
+
+def test_members_have_their_own_python_components():
+    template, scenario = counter_template()
+    first, second = template.instantiate(scenario), template.instantiate(scenario)
+    first.run()
+    second.run()
+
+    np.testing.assert_array_equal(
+        second.timeseries()["Out"].values(), counter_reference()
+    )
+
+
+def test_members_have_their_own_patched_python_components():
+    template, scenario = counter_template()
+    patch = Patch(components={"Counter": Counter()})
+    first, second = (
+        template.instantiate(scenario, patch),
+        template.instantiate(scenario, patch),
+    )
+    first.run()
+    second.run()
+
+    np.testing.assert_array_equal(
+        second.timeseries()["Out"].values(), counter_reference()
+    )
+
+
+def test_reset_reproduces_a_fresh_python_member():
+    template, scenario = counter_template()
+    model = template.instantiate(scenario)
+    model.run()
+    model.reset(scenario)
+    model.run()
+
+    np.testing.assert_array_equal(
+        model.timeseries()["Out"].values(), counter_reference()
+    )
+
+
+def test_a_member_of_an_uncopyable_python_component_fails():
+    forcing = Timeseries(np.arange(5.0), AXIS, "W/m^2", InterpolationStrategy.Linear)
+    builder = (
+        ModelBuilder()
+        .with_time_axis(AXIS)
+        .with_component(DictForcingReader())
+        .with_prescribed_variable("Forcing", forcing)
+    )
+    builder.build()
+    template = builder.compile()
+    data = TimeseriesCollection()
+    data.add_timeseries("Forcing", forcing)
+
+    with pytest.raises(ValueError, match="Could not copy component DictForcingReader"):
+        template.instantiate(template.prepare(data))
+
+
+def test_branches_leave_their_record_unchanged():
+    model = build(Counter())
+    model.step()
+    record = model.checkpoint()
+    saved = record.to_json()
+    first, second = Model.branch(record), Model.branch(record)
+    first.run()
+    second.run()
+
+    assert record.to_json() == saved
+    np.testing.assert_array_equal(
+        second.timeseries()["Out"].values(), counter_reference()
+    )
+
+
+def test_template_branches_leave_their_record_unchanged():
+    template, scenario = counter_template()
+    model = template.instantiate(scenario)
+    model.step()
+    record = model.checkpoint()
+    saved = record.to_json()
+    first = template.branch(scenario, None, record)
+    second = template.branch(scenario, None, record)
+    first.run()
+    second.run()
+
+    assert record.to_json() == saved
+    np.testing.assert_array_equal(
+        second.timeseries()["Out"].values(), counter_reference()
+    )
 
 
 def test_branch_replaces_future_emissions_and_python_parameters():

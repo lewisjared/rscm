@@ -780,7 +780,7 @@ impl ModelBuilder {
     pub fn build_with_warnings(&self) -> RSCMResult<(Model, Vec<String>)> {
         let template = self.compile()?;
         let scenario = template.prepare(self.prescribed_variables.clone())?;
-        let model = template.instantiate(&scenario, &Default::default())?;
+        let model = template.instantiate_built(&scenario)?;
         Ok((model, scenario.warnings().to_vec()))
     }
 

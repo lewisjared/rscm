@@ -1158,13 +1158,16 @@ class Template:
         """
         Make an unrun model from a scenario, with a patch applied.
 
+        The model runs its own `copy.deepcopy` of each Python component.
+
         Raises
         ------
         ValueError
             If another template prepared the scenario,
             an initial value names an unknown variable,
-            or a replacement component has another type, other definitions
-            or initialises other variables.
+            a replacement component has another type, other definitions
+            or initialises other variables,
+            or a Python component cannot be copied.
         """
     def restore(self, record: Record) -> Model:
         """
