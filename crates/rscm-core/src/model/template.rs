@@ -240,7 +240,7 @@ impl Scenario {
 #[derive(Debug, Clone, Default)]
 pub struct Patch {
     components: BTreeMap<String, C>,
-    initial_values: BTreeMap<String, RegionValues>,
+    initial_values: BTreeMap<String, InitialValue>,
 }
 
 impl Patch {
@@ -256,8 +256,9 @@ impl Patch {
 
     /// Set a variable's initial value in every region, in the unit the template stores it in.
     pub fn with_initial_value(&mut self, name: impl Into<String>, value: FloatValue) -> &mut Self {
+        let values = RegionValues::Uniform(value);
         self.initial_values
-            .insert(name.into(), RegionValues::Uniform(value));
+            .insert(name.into(), InitialValue { values, unit: None });
         self
     }
 
@@ -267,8 +268,9 @@ impl Patch {
         name: impl Into<String>,
         values: Vec<FloatValue>,
     ) -> &mut Self {
+        let values = RegionValues::PerRegion(values);
         self.initial_values
-            .insert(name.into(), RegionValues::PerRegion(values));
+            .insert(name.into(), InitialValue { values, unit: None });
         self
     }
 
@@ -544,7 +546,7 @@ impl Template {
             components.push((node, component.clone()));
         }
         let mut first_values = Vec::with_capacity(patch.initial_values.len());
-        for (name, values) in &patch.initial_values {
+        for (name, initial) in &patch.initial_values {
             let collection = &self.collection;
             let slot = collection.position(name).ok_or_else(|| {
                 let names: Vec<&str> = collection.iter().map(|item| item.name.as_str()).collect();
@@ -553,17 +555,13 @@ impl Template {
                     suggestions: close_matches(name, &names),
                 }
             })?;
-            let initial = InitialValue {
-                values: values.clone(),
-                unit: None,
-            };
             let data = &collection.items()[slot].data;
             let resolved = initial.resolve(name, data.unit(), data.grid())?;
             // Prescribed data supplies its own first value, as when building.
             if !scenario.series.iter().any(|(filled, _)| *filled == slot) {
                 first_values.push((slot, resolved));
             }
-            builder.with_initial_value(name.clone(), initial.values, None);
+            builder.with_initial_value(name.clone(), initial.values.clone(), initial.unit.clone());
         }
         Ok(Member {
             builder: Arc::new(builder),
@@ -628,7 +626,8 @@ impl Template {
         Ok((model, warnings))
     }
 
-    /// A member with the record's components, the patch applied over them, and the record loaded.
+    /// A member with the record's components and initial values, the patch applied over them,
+    /// and the record loaded.
     fn member_from(
         &self,
         record: &Record,
@@ -642,9 +641,15 @@ impl Template {
             .map(|(label, component)| (label.to_string(), component.clone()))
             .collect();
         components.extend(patch.components.clone());
+        let mut initial_values: BTreeMap<String, InitialValue> = record
+            .builder
+            .initial_values()
+            .map(|(name, initial)| (name.clone(), initial.clone()))
+            .collect();
+        initial_values.extend(patch.initial_values.clone());
         let member = Patch {
             components,
-            initial_values: patch.initial_values.clone(),
+            initial_values,
         };
         // A restored record supplies every value, so its hooks would only be overwritten.
         let hooks = matches!(load, Load::History);
