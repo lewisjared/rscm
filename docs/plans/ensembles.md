@@ -16,6 +16,7 @@ Work that changes per member is a parameter patch applied in Rust, with no Pytho
 A member that breaks an invariant takes an explicit slower path rather than silently paying for it.
 
 This replaces the current entry points, listed under [Removed entry points](#removed-entry-points).
+[The modeller's guide](ensembles-guide.md) explains the same design with examples, for model users.
 
 ## Why
 
@@ -188,6 +189,20 @@ fn run_ensemble(template: &Template, scenarios: &[Scenario], patches: &[Patch],
                 outputs: &Outputs, pool: &Pool) -> RSCMResult<EnsembleOutput>
 ```
 
+## Cheap members
+
+Instantiating, restoring and cloning must cost far less than a run, so members allocate only what they own:
+
+- The template, scenario and unpatched components are shared by `Arc`, never copied.
+  This needs prescribed data held apart from modelled storage, which today share one `TimeseriesCollection`.
+- A member allocates storage for modelled variables, component states, and the components its patch changes.
+  Modelled storage should be one allocation laid out by the template.
+- A runner may reuse one `Model` per worker, resetting it to a new scenario and patch in place,
+  so a running ensemble allocates nothing per member.
+- Restoring from a record into a matching template copies values into that storage, with no compile.
+
+Slice 1 measures instantiate against the current build, and counts allocations per member.
+
 ## Saving and reloading
 
 `Record` keeps its format: the builder, every stored value, each component's state and the next step.
@@ -272,6 +287,8 @@ This is a breaking release.
 
 Each slice is a PR with its own parity test, bitwise against today's path.
 
+0. **Modeller's guide.** Agree [the guide](ensembles-guide.md) and the names in it,
+   then add the terms to the glossary.
 1. **Template and instantiate.** Compile a `ModelBuilder` once and instantiate it with a patch
    of component parameters, checking that definitions are unchanged.
    Measure the build saving on MAGICC and FaIR.
