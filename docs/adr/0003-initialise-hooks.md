@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Components set their own initial values
