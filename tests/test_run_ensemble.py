@@ -47,8 +47,14 @@ class Amplified(Component):
     forcing = Input(FORCING, unit="W/m^2")
     out = Output("Amplified Forcing", unit="W/m^2")
 
-    def __init__(self, factor: float):
+    def __init__(self, factor: float, interrupt_copy: bool = False):
         self.factor = factor
+        self.interrupt_copy = interrupt_copy
+
+    def __deepcopy__(self, memo):
+        if self.interrupt_copy:
+            raise KeyboardInterrupt
+        return Amplified(self.factor)
 
     def solve(self, t_current, t_next, inputs):
         if self.factor < 0:
@@ -144,3 +150,14 @@ def test_a_failed_member_is_reported_and_the_others_run(python_case):
     assert np.isnan(output.values[0, 1]).all()
     expected = instantiated(template, [scenario], [patches[0], patches[2]], outputs)
     assert output.values[:, [0, 2]].tobytes() == expected.tobytes()
+
+
+def test_an_interrupt_from_any_member_is_raised_ahead_of_other_errors(python_case):
+    template, _, outputs = python_case
+    scenario = template.prepare(forcing(1.0))
+    patches = [
+        Patch(components={"C": Amplified(-1.0)}),
+        Patch(components={"C": Amplified(1.0, interrupt_copy=True)}),
+    ]
+    with pytest.raises(KeyboardInterrupt):
+        run_ensemble(template, [scenario], patches, outputs)
