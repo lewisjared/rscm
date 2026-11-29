@@ -7,6 +7,7 @@ use crate::model::{Patch, PrescribedLayout, Scenario, Template};
 use crate::python::model::{to_component, warn_all, PyModel, PyRecord};
 use crate::python::timeseries::{time_axis_repr, PyTimeAxis};
 use crate::python::timeseries_collection::PyTimeseriesCollection;
+use crate::python::value_error;
 use crate::timeseries::FloatValue;
 
 /// The name, unit and grid of each prescribed variable of a template's data.
@@ -93,15 +94,12 @@ impl PyTemplate {
         self.0
             .instantiate(&scenario.0, patch)
             .map(PyModel)
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+            .map_err(value_error)
     }
 
     /// Make a model from a record of a member of this template, loading its values and states.
     fn restore(&self, py: Python<'_>, record: PyRef<'_, PyRecord>) -> PyResult<PyModel> {
-        let (model, warnings) = self
-            .0
-            .restore(&record.0)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let (model, warnings) = self.0.restore(&record.0).map_err(value_error)?;
         warn_all(py, &warnings)?;
         Ok(PyModel(model))
     }
@@ -119,7 +117,7 @@ impl PyTemplate {
         let (model, warnings) = self
             .0
             .branch(&scenario.0, patch, &record.0)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(value_error)?;
         warn_all(py, &warnings)?;
         Ok(PyModel(model))
     }

@@ -295,18 +295,19 @@ impl Template {
         collection: TimeseriesCollection,
         prescribed: HashSet<String>,
         step_plan: StepPlan,
-    ) -> Self {
+    ) -> RSCMResult<Self> {
         let mut private = Vec::new();
         for (index, (_, component)) in builder.labelled_components().enumerate() {
             // One that cannot be copied stays the builder's, so only a model built directly can run it.
             match component.member_instance() {
                 Ok(None) => continue,
                 Ok(Some(instance)) => graph[nodes[index]] = instance,
+                Err(err @ RSCMError::Interrupt(_)) => return Err(err),
                 Err(_) => {}
             }
             private.push(index);
         }
-        Self {
+        Ok(Self {
             id: NEXT_TEMPLATE.fetch_add(1, Ordering::Relaxed),
             builder: Arc::new(builder),
             layout: Arc::new(layout),
@@ -317,7 +318,7 @@ impl Template {
             prescribed: Arc::new(prescribed),
             step_plan: Arc::new(step_plan),
             private: private.into(),
-        }
+        })
     }
 
     /// The layout prescribed data must match.
@@ -507,6 +508,28 @@ impl Template {
 
     /// Give `member` its instance of each component members cannot share.
     fn isolate(&self, member: &mut Member, instances: Instances) -> RSCMResult<()> {
+        if let Instances::Copies = instances {
+            // A replacement may need its own instance even where the component it replaces did not.
+            for (node, component) in member.components.iter_mut() {
+                let index = self.nodes.iter().position(|n| n == node);
+                let Some(index) = index.filter(|i| !self.private.contains(i)) else {
+                    continue;
+                };
+                let label = self
+                    .builder
+                    .labelled_components()
+                    .nth(index)
+                    .map(|(l, _)| l);
+                let label = label
+                    .expect("the builder has the template's labels")
+                    .to_string();
+                if let Some(instance) = member_instance(&label, component)? {
+                    Arc::make_mut(&mut member.builder)
+                        .replace_component(&label, instance.clone())?;
+                    *component = instance;
+                }
+            }
+        }
         for &index in self.private.iter() {
             let node = self.nodes[index];
             let (label, current) = member
@@ -703,9 +726,10 @@ impl Template {
 
 /// A member's own instance of `component`, or `None` when members share it.
 fn member_instance(label: &str, component: &C) -> RSCMResult<Option<C>> {
-    component
-        .member_instance()
-        .map_err(|e| RSCMError::Error(format!("Could not copy component {label}: {e}")))
+    component.member_instance().map_err(|e| match e {
+        RSCMError::Interrupt(_) => e,
+        _ => RSCMError::Error(format!("Could not copy component {label}: {e}")),
+    })
 }
 
 fn structure_mismatch(detail: String) -> RSCMError {
