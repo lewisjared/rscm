@@ -1,6 +1,6 @@
 //! Model struct and runtime execution.
 
-use crate::component::{ComponentState, GridType, TimeseriesType};
+use crate::component::{Component, ComponentState, GridType, TimeseriesType};
 use crate::errors::{RSCMError, RSCMResult};
 use crate::state::{
     FourBoxSlice, HemisphericSlice, InputPlan, InputState, OutputBuffer, StateValue,
@@ -59,15 +59,15 @@ pub struct Model {
 
 /// Buffers for stepping one component, aligned with its [`Step`].
 #[derive(Debug)]
-struct StepBuffers {
+pub(super) struct StepBuffers {
     inputs: InputPlan,
-    outputs: OutputBuffer,
+    pub(super) outputs: OutputBuffer,
     /// Converted outputs of the current step, written only once all of them are valid.
     staged: Vec<StagedOutput>,
 }
 
 impl StepBuffers {
-    fn new(step: &Step) -> Self {
+    pub(super) fn new(step: &Step) -> Self {
         Self {
             inputs: InputPlan::from_step(step),
             outputs: OutputBuffer::new(
@@ -101,6 +101,170 @@ fn scale_state_value(value: &StateValue, factor: FloatValue) -> StateValue {
             slice.as_array().map(|v| v * factor),
         )),
     }
+}
+
+/// Solve `step`'s component at `time_index` and store its outputs in `collection`.
+///
+/// A point output is stored at the step's end and an average at its start.
+pub(super) fn step_component(
+    step: &Step,
+    buffers: &mut StepBuffers,
+    component: &dyn Component,
+    state: &mut dyn ComponentState,
+    collection: &mut TimeseriesCollection,
+    time_axis: &TimeAxis,
+    time_index: usize,
+) -> RSCMResult<()> {
+    solve_component(
+        step, buffers, component, state, collection, time_axis, time_index,
+    )?;
+    store_outputs(step, buffers, collection, time_axis, time_index)
+}
+
+/// Solve `step`'s component at `time_index`, leaving its outputs in `buffers.outputs`.
+pub(super) fn solve_component(
+    step: &Step,
+    buffers: &mut StepBuffers,
+    component: &dyn Component,
+    state: &mut dyn ComponentState,
+    collection: &TimeseriesCollection,
+    time_axis: &TimeAxis,
+    time_index: usize,
+) -> RSCMResult<()> {
+    let component_name = &step.label;
+    let current_time = time_axis.at(time_index).unwrap();
+    let input_state = InputState::planned(collection.items(), &buffers.inputs, current_time)
+        .with_time_index(time_index);
+    let (start, end) = time_axis.at_bounds(time_index).unwrap();
+
+    buffers.outputs.clear();
+    component
+        .solve_into(
+            start,
+            end,
+            &input_state,
+            state,
+            &mut buffers.outputs.writer(),
+        )
+        .map_err(|err| match err {
+            RSCMError::Interrupt(_) => err,
+            err => RSCMError::Error(format!(
+                "{component_name} failed during {start}..{end}: {err}"
+            )),
+        })?;
+
+    let undeclared = buffers.outputs.take_undeclared();
+    if !undeclared.is_empty() {
+        let names: Vec<&str> = undeclared.iter().map(|(name, _)| name.as_str()).collect();
+        return Err(RSCMError::Error(format!(
+            "{component_name} returned undeclared output {} during {start}..{end}",
+            names.join(", ")
+        )));
+    }
+    Ok(())
+}
+
+/// Convert the outputs [`solve_component`] left in `buffers` and store them, once all are valid.
+fn store_outputs(
+    step: &Step,
+    buffers: &mut StepBuffers,
+    collection: &mut TimeseriesCollection,
+    time_axis: &TimeAxis,
+    time_index: usize,
+) -> RSCMResult<()> {
+    let bounds = time_axis.at_bounds(time_index).unwrap();
+    buffers.staged.clear();
+    for (position, write) in step.writes.iter().enumerate() {
+        if let Some(value) = buffers.outputs.take(position) {
+            let staged = stage_output(&step.label, position, write, value, bounds, time_index)?;
+            buffers.staged.push(staged);
+        }
+    }
+    for staged in buffers.staged.drain(..) {
+        let key = &step.writes[staged.position].definition.name;
+        let data = collection.data_mut(staged.index);
+        match &staged.value {
+            StateValue::Scalar(v) => data.set_scalar(key, staged.at, *v),
+            StateValue::FourBox(slice) => data.set_four_box(key, staged.at, slice),
+            StateValue::Hemispheric(slice) => data.set_hemispheric(key, staged.at, slice),
+        }
+        .expect("grid checked while staging");
+    }
+    Ok(())
+}
+
+fn grid_mismatch(
+    component_name: &str,
+    key: &str,
+    expected: GridType,
+    actual: GridType,
+    (start, end): (Time, Time),
+) -> RSCMError {
+    let err = RSCMError::GridOutputMismatch {
+        variable: key.to_string(),
+        expected_grid: format!("{expected:?}"),
+        component_grid: format!("{actual:?}"),
+    };
+    RSCMError::Error(format!(
+        "{component_name} could not write {key} during {start}..{end}: {err}"
+    ))
+}
+
+/// A component's output converted to the unit and grid it is stored in.
+fn stage_output(
+    component_name: &str,
+    position: usize,
+    write: &Write,
+    value: StateValue,
+    bounds: (Time, Time),
+    time_index: usize,
+) -> RSCMResult<StagedOutput> {
+    let key = &write.definition.name;
+    let expected_grid = write.grid.map_or(write.stored_grid, |g| g.from);
+    if value.grid() != expected_grid {
+        return Err(grid_mismatch(
+            component_name,
+            key,
+            expected_grid,
+            value.grid(),
+            bounds,
+        ));
+    }
+    let value = match &write.unit {
+        Some(unit) if (unit.factor - 1.0).abs() > FloatValue::EPSILON => {
+            scale_state_value(&value, unit.factor)
+        }
+        _ => value,
+    };
+    let value = match write.grid {
+        Some(grid) => aggregate_state_value(&value, grid.from, grid.to, write.weights.as_ref())
+            .map_err(|err| {
+                let (start, end) = bounds;
+                RSCMError::Error(format!(
+                    "{component_name} could not aggregate {key} during {start}..{end}: {err}"
+                ))
+            })?,
+        None => value,
+    };
+    if value.grid() != write.stored_grid {
+        return Err(grid_mismatch(
+            component_name,
+            key,
+            write.stored_grid,
+            value.grid(),
+            bounds,
+        ));
+    }
+    let at = match write.timeseries_type {
+        TimeseriesType::Point => time_index + 1,
+        TimeseriesType::Average => time_index,
+    };
+    Ok(StagedOutput {
+        position,
+        index: write.slot,
+        at,
+        value,
+    })
 }
 
 /// The order components run in within a step, or a node on a cycle.
@@ -219,134 +383,22 @@ impl Model {
         self.time_axis.at_bounds(self.time_index).unwrap()
     }
 
-    /// Solve a single component for the current step.
-    ///
-    /// The updated state from the component is then pushed into the model's timeseries collection
-    /// to be later used by other components.
-    /// A point output is stored at the step's end and an average at its start.
+    /// Solve a single component for the current step and store its outputs.
     fn step_model_component(&mut self, step: &Step, buffers: &mut StepBuffers) -> RSCMResult<()> {
-        let component = &self.components[step.node];
-        let component_name = &step.label;
-        let input_state = InputState::planned(
-            self.collection.items(),
-            &buffers.inputs,
-            self.current_time(),
-        )
-        .with_time_index(self.time_index);
-
-        let (start, end) = self.current_time_bounds();
-
         // Get component state - must exist since we initialise all states in build()
-        let internal_state = self
+        let state = self
             .component_states
             .get_mut(&step.node)
             .expect("Component state not initialised, a bug in Model::build()");
-
-        buffers.outputs.clear();
-        component
-            .solve_into(
-                start,
-                end,
-                &input_state,
-                internal_state.as_mut(),
-                &mut buffers.outputs.writer(),
-            )
-            .map_err(|err| match err {
-                RSCMError::Interrupt(_) => err,
-                err => RSCMError::Error(format!(
-                    "{component_name} failed during {start}..{end}: {err}"
-                )),
-            })?;
-
-        let undeclared = buffers.outputs.take_undeclared();
-        if !undeclared.is_empty() {
-            let names: Vec<&str> = undeclared.iter().map(|(name, _)| name.as_str()).collect();
-            return Err(RSCMError::Error(format!(
-                "{component_name} returned undeclared output {} during {start}..{end}",
-                names.join(", ")
-            )));
-        }
-
-        buffers.staged.clear();
-        for (position, write) in step.writes.iter().enumerate() {
-            if let Some(value) = buffers.outputs.take(position) {
-                let staged = self.stage_output(component_name, position, write, value)?;
-                buffers.staged.push(staged);
-            }
-        }
-        for staged in buffers.staged.drain(..) {
-            let key = &step.writes[staged.position].definition.name;
-            let data = self.collection.data_mut(staged.index);
-            match &staged.value {
-                StateValue::Scalar(v) => data.set_scalar(key, staged.at, *v),
-                StateValue::FourBox(slice) => data.set_four_box(key, staged.at, slice),
-                StateValue::Hemispheric(slice) => data.set_hemispheric(key, staged.at, slice),
-            }
-            .expect("grid checked while staging");
-        }
-        Ok(())
-    }
-
-    fn grid_mismatch(
-        &self,
-        component_name: &str,
-        key: &str,
-        expected: GridType,
-        actual: GridType,
-    ) -> RSCMError {
-        let (start, end) = self.current_time_bounds();
-        let err = RSCMError::GridOutputMismatch {
-            variable: key.to_string(),
-            expected_grid: format!("{expected:?}"),
-            component_grid: format!("{actual:?}"),
-        };
-        RSCMError::Error(format!(
-            "{component_name} could not write {key} during {start}..{end}: {err}"
-        ))
-    }
-
-    /// A component's output converted to the unit and grid it is stored in.
-    fn stage_output(
-        &self,
-        component_name: &str,
-        position: usize,
-        write: &Write,
-        value: StateValue,
-    ) -> RSCMResult<StagedOutput> {
-        let key = &write.definition.name;
-        let expected_grid = write.grid.map_or(write.stored_grid, |g| g.from);
-        if value.grid() != expected_grid {
-            return Err(self.grid_mismatch(component_name, key, expected_grid, value.grid()));
-        }
-        let value = match &write.unit {
-            Some(unit) if (unit.factor - 1.0).abs() > FloatValue::EPSILON => {
-                scale_state_value(&value, unit.factor)
-            }
-            _ => value,
-        };
-        let value = match write.grid {
-            Some(grid) => aggregate_state_value(&value, grid.from, grid.to, write.weights.as_ref())
-                .map_err(|err| {
-                    let (start, end) = self.current_time_bounds();
-                    RSCMError::Error(format!(
-                        "{component_name} could not aggregate {key} during {start}..{end}: {err}"
-                    ))
-                })?,
-            None => value,
-        };
-        if value.grid() != write.stored_grid {
-            return Err(self.grid_mismatch(component_name, key, write.stored_grid, value.grid()));
-        }
-        let at = match write.timeseries_type {
-            TimeseriesType::Point => self.time_index + 1,
-            TimeseriesType::Average => self.time_index,
-        };
-        Ok(StagedOutput {
-            position,
-            index: write.slot,
-            at,
-            value,
-        })
+        step_component(
+            step,
+            buffers,
+            self.components[step.node].as_ref(),
+            state.as_mut(),
+            &mut self.collection,
+            &self.time_axis,
+            self.time_index,
+        )
     }
 
     /// Every coupling decision the builder made, in execution order.

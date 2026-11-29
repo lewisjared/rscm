@@ -489,3 +489,11 @@ def test_initial_forcing_of_an_agent_with_a_run_pattern_is_unsupported(translate
     issues = setup_issues(given, inputs)
 
     assert (IssueKind.UNSUPPORTED, f"initial_forcing.{NITRATE_FOSSIL}") in issues
+
+
+def test_fgas_hook_matches_the_python_first_step(fgas_bits, fgas_emitted):
+    config, inputs = fgas_emitted
+    hook, computed = fgas_bits(config, inputs, TimeAxis.from_values(YEARS))
+
+    assert computed == [hook]
+    assert all(v != 0 for v in hook)

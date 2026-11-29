@@ -519,3 +519,202 @@ fn a_restored_model_keeps_the_records_initial_values() {
     assert_eq!(level.unwrap().1.unit.as_deref(), Some("ppm"));
     Model::branch(&restored.checkpoint().unwrap(), Default::default()).unwrap();
 }
+
+/// How a [`Link`] sets its output's initial value.
+#[derive(Debug, Serialize, Deserialize)]
+enum LinkHook {
+    None,
+    FirstStep,
+    Value(FloatValue),
+}
+
+/// Writes the sum of its inputs plus `add` to `output`.
+#[derive(Debug, Serialize, Deserialize)]
+struct Link {
+    inputs: Vec<String>,
+    output: String,
+    add: FloatValue,
+    hook: LinkHook,
+}
+
+fn link(inputs: &[&str], output: &str, add: FloatValue, hook: LinkHook) -> Arc<Link> {
+    Arc::new(Link {
+        inputs: inputs.iter().map(|name| name.to_string()).collect(),
+        output: output.into(),
+        add,
+        hook,
+    })
+}
+
+#[typetag::serde]
+impl Component for Link {
+    fn definitions(&self) -> Vec<VariableDefinition> {
+        let mut definitions: Vec<_> = self
+            .inputs
+            .iter()
+            .map(|name| VariableDefinition::scalar_input(name, "Mt"))
+            .collect();
+        definitions.push(VariableDefinition::scalar_output(&self.output, "Mt"));
+        definitions
+    }
+
+    fn initialised_variables(&self) -> Vec<String> {
+        match self.hook {
+            LinkHook::None => Vec::new(),
+            _ => vec![self.output.clone()],
+        }
+    }
+
+    fn initialise(&self, values: &mut InitialValues) -> RSCMResult<()> {
+        let value = match self.hook {
+            LinkHook::None => return Ok(()),
+            LinkHook::Value(value) => value,
+            LinkHook::FirstStep => values.solve_first_step()?[&self.output].to_scalar(),
+        };
+        values.set(&self.output, value)
+    }
+
+    fn solve(&self, _: Time, _: Time, input_state: &InputState) -> RSCMResult<OutputState> {
+        let sum: FloatValue = self
+            .inputs
+            .iter()
+            .map(|name| input_state.get_scalar_window(name).get())
+            .sum();
+        Ok(HashMap::from([(
+            self.output.clone(),
+            StateValue::Scalar(sum + self.add),
+        )]))
+    }
+}
+
+/// `A` adds one to the prescribed `X`, `B` doubles that and `C` adds ten, initialised by `hook`.
+/// With `late`, `A` also reads `Late` with a lag, which a fourth component `D` sets in its hook.
+fn chain(hook: LinkHook, late: bool) -> ModelBuilder {
+    let x = crate::timeseries::Timeseries::new(
+        Array::range(3.0, 8.0, 1.0).insert_axis(numpy::ndarray::Axis(1)),
+        Arc::new(TimeAxis::from_values(Array::range(2000.0, 2005.0, 1.0))),
+        crate::spatial::ScalarGrid,
+        "Mt".to_string(),
+        LinearSplineStrategy::new(true).into(),
+    );
+    let mut builder = ModelBuilder::new();
+    builder
+        .with_time_axis(Arc::new(TimeAxis::from_values(Array::range(
+            2000.0, 2005.0, 1.0,
+        ))))
+        .with_component_as("B", link(&["Y", "Y"], "Z", 0.0, LinkHook::None))
+        .with_component_as("C", link(&["Z"], "W", 10.0, hook))
+        .with_prescribed_variable("X", x);
+    if late {
+        builder
+            .with_component_as("A", link(&["X", "Late"], "Y", 1.0, LinkHook::None))
+            .with_component_as("D", link(&["W"], "Late", 0.0, LinkHook::Value(1.0)))
+            .with_lag("Late");
+    } else {
+        builder.with_component_as("A", link(&["X"], "Y", 1.0, LinkHook::None));
+    }
+    builder
+}
+
+fn series(model: &Model, name: &str) -> Vec<FloatValue> {
+    let ts = model
+        .timeseries()
+        .get_data(name)
+        .and_then(|data| data.as_scalar())
+        .unwrap();
+    (0..5).map(|i| ts.at_scalar(i).unwrap()).collect()
+}
+
+#[test]
+fn a_hook_solving_its_first_step_sees_the_components_before_it() {
+    let model = chain(LinkHook::FirstStep, false).build().unwrap();
+    assert_eq!(first(&model, "W"), 20.0);
+
+    let mut run = chain(LinkHook::None, false).build().unwrap();
+    run.step();
+    assert_eq!(series(&run, "W")[1], first(&model, "W"));
+}
+
+#[test]
+fn solving_the_first_step_leaves_the_members_storage_alone() {
+    let hooked = chain(LinkHook::FirstStep, false).build().unwrap();
+    let plain = chain(LinkHook::None, false).build().unwrap();
+    for item in plain.timeseries().iter() {
+        let (with, without) = (series(&hooked, &item.name), series(&plain, &item.name));
+        let skip = usize::from(item.name == "W");
+        assert_eq!(
+            format!("{:?}", &with[skip..]),
+            format!("{:?}", &without[skip..]),
+            "{}",
+            item.name
+        );
+    }
+}
+
+#[test]
+fn a_solved_component_reading_a_later_hooks_value_fails() {
+    let mut builder = chain(LinkHook::FirstStep, true);
+    let err = builder.build().unwrap_err().to_string();
+    assert!(
+        err.contains("C solves its first step, where A reads 'Late' before D initialises it"),
+        "{err}"
+    );
+
+    builder.with_initial_values(HashMap::from([("Late".to_string(), 2.0)]));
+    let model = builder.build().unwrap();
+    assert_eq!(first(&model, "W"), 24.0);
+}
+
+/// Writes how many times this instance has solved to `Y`, so each member needs its own copy.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Counter {
+    #[serde(skip)]
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[typetag::serde]
+impl Component for Counter {
+    fn definitions(&self) -> Vec<VariableDefinition> {
+        vec![
+            VariableDefinition::scalar_input("X", "Mt"),
+            VariableDefinition::scalar_output("Y", "Mt"),
+        ]
+    }
+
+    fn solve(&self, _: Time, _: Time, _: &InputState) -> RSCMResult<OutputState> {
+        let calls = self
+            .calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        Ok(HashMap::from([(
+            "Y".into(),
+            StateValue::Scalar(calls as FloatValue),
+        )]))
+    }
+
+    fn member_instance(&self) -> RSCMResult<Option<Arc<dyn Component>>> {
+        let calls = self.calls.load(std::sync::atomic::Ordering::Relaxed);
+        Ok(Some(Arc::new(Counter {
+            calls: calls.into(),
+        })))
+    }
+}
+
+#[test]
+fn solving_the_first_step_leaves_the_members_components_alone() {
+    let first_step = |hook| {
+        let mut builder = ModelBuilder::new();
+        builder
+            .with_time_axis(Arc::new(TimeAxis::from_values(Array::range(
+                2000.0, 2005.0, 1.0,
+            ))))
+            .with_component_as("A", Arc::new(Counter::default()))
+            .with_component_as("C", link(&["Y"], "W", 10.0, hook))
+            .with_initial_values(HashMap::from([("X".to_string(), 0.0)]));
+        let mut model = instantiate(&builder, &Patch::new()).unwrap();
+        model.step();
+        series(&model, "Y")[1]
+    };
+    assert_eq!(first_step(LinkHook::FirstStep), 1.0);
+    assert_eq!(first_step(LinkHook::None), 1.0);
+}

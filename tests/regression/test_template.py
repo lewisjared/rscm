@@ -136,3 +136,9 @@ def test_members_set_their_nitrate_pattern(setups):
         pattern = model.timeseries()[NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3]
         patterns.add(tuple(np.asarray(pattern.values())[0]))
     assert len(patterns) == len(MEMBERS)
+
+
+@pytest.mark.parametrize("member", MEMBERS)
+def test_fgas_hook_matches_the_python_first_step(fgas_bits, member):
+    hook, computed = fgas_bits(*member_config(member))
+    assert computed == [hook]

@@ -205,6 +205,7 @@ impl Member {
         &self,
         scenario: &Scenario,
         plan: &StepPlan,
+        time_axis: &TimeAxis,
         graph: &CGraph,
         collection: &mut TimeseriesCollection,
     ) -> RSCMResult<()> {
@@ -225,7 +226,7 @@ impl Member {
             })
             .map(|(slot, _)| slot)
             .collect();
-        run_hooks(graph, plan, collection, &configured)
+        run_hooks(graph, plan, time_axis, collection, &configured)
     }
 }
 
@@ -446,7 +447,13 @@ impl Template {
         let mut collection = (*self.collection).clone();
         member.fill(scenario, &mut graph, &mut collection);
         if hooks {
-            member.initialise(scenario, &self.step_plan, &graph, &mut collection)?;
+            member.initialise(
+                scenario,
+                &self.step_plan,
+                &self.time_axis,
+                &graph,
+                &mut collection,
+            )?;
         }
         Ok(Model::from_plan(
             graph,
@@ -488,7 +495,13 @@ impl Template {
             }
         }
         member.apply(graph, collection);
-        let hooks = member.initialise(scenario, &self.step_plan, graph, collection);
+        let hooks = member.initialise(
+            scenario,
+            &self.step_plan,
+            &self.time_axis,
+            graph,
+            collection,
+        );
         Ok((member.builder, hooks))
     }
 

@@ -56,7 +56,8 @@ use crate::reference::{feedback_warming, prescribed_definition, prescribed_input
 use rscm_core::component::{
     Component, ComponentState, InputState, OutputWriter, TimeseriesType, VariableDefinition,
 };
-use rscm_core::errors::RSCMResult;
+use rscm_core::errors::{RSCMError, RSCMResult};
+use rscm_core::model::InitialValues;
 use rscm_core::names::{
     child, prescribed, ATMOSPHERIC_CONCENTRATIONS, EMISSIONS, EMISSIONS_CO2_FOSSIL,
     EQUIVALENT_EFFECTIVE_STRATOSPHERIC_CHLORINE, ERF_F_GASES, ERF_MONTREAL_PROTOCOL_HALOGEN_GASES,
@@ -308,6 +309,31 @@ impl Component for HalocarbonChemistry {
         definitions
     }
 
+    fn initialised_variables(&self) -> Vec<String> {
+        if self.parameters.fgas_regions.is_some() {
+            vec![ERF_F_GASES.to_string()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The four-box F-gas forcing starts from the first step's, as MAGICC7 starts that agent.
+    fn initialise(&self, values: &mut InitialValues) -> RSCMResult<()> {
+        if self.parameters.fgas_regions.is_none() {
+            return Ok(());
+        }
+        let outputs = values.solve_first_step()?;
+        let boxes = outputs
+            .get(ERF_F_GASES)
+            .and_then(StateValue::as_four_box)
+            .ok_or_else(|| {
+                RSCMError::Error(format!(
+                    "HalocarbonChemistry wrote {ERF_F_GASES} off the four-box grid"
+                ))
+            })?;
+        values.set_grid(ERF_F_GASES, boxes.as_array().to_vec())
+    }
+
     fn solve_into(
         &self,
         t_current: Time,
@@ -396,6 +422,7 @@ fn split_emissions(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rscm_core::model::{Model, ModelBuilder, Patch};
 
     fn component() -> HalocarbonChemistry {
         HalocarbonChemistry::new()
@@ -492,5 +519,94 @@ mod tests {
         let halon1301 = species("Halon1301");
         let expected = 3.0 * 62.5 * 0.28 * 0.75;
         assert!((c.eesc_contribution(&halon1301, 3.0) - expected).abs() < 1e-12);
+    }
+
+    /// A member of a template with HalocarbonChemistry alone, two F-gases and four-box F-gas forcing.
+    fn regional_member(initial: &[(&str, FloatValue)], patch: &Patch) -> Model {
+        use rscm_core::interpolate::strategies::{InterpolationStrategy, PreviousStrategy};
+        use rscm_core::spatial::ScalarGrid;
+        use rscm_core::timeseries::{TimeAxis, Timeseries};
+        use rscm_core::timeseries_collection::TimeseriesCollection;
+
+        let defaults = HalocarbonChemistryParameters::default();
+        let parameters = HalocarbonChemistryParameters {
+            fgases: defaults
+                .fgases
+                .iter()
+                .filter(|s| ["HFC23", "HFC32"].contains(&s.name.as_str()))
+                .cloned()
+                .collect(),
+            montreal_gases: Vec::new(),
+            include_variable_oh_lifetime: false,
+            include_variable_stratospheric_lifetime: false,
+            fgas_regions: Some(Default::default()),
+            ..defaults
+        };
+        let time_axis = std::sync::Arc::new(TimeAxis::from_values(ndarray::array![
+            2000.0, 2001.0, 2002.0
+        ]));
+        let mut data = TimeseriesCollection::new();
+        for (name, unit, value) in [
+            ("Emissions|HFC23", "kt HFC23/yr", 10.0),
+            ("Emissions|HFC32", "kt HFC32/yr", 20.0),
+            (EMISSIONS_CO2_FOSSIL, "GtC/yr", 7.0),
+        ] {
+            let series = Timeseries::new(
+                ndarray::Array2::from_elem((3, 1), value),
+                time_axis.clone(),
+                ScalarGrid,
+                unit.to_string(),
+                InterpolationStrategy::from(PreviousStrategy::new(true)),
+            );
+            data.add_timeseries(name.to_string(), series);
+        }
+        let mut initial: std::collections::HashMap<String, FloatValue> = initial
+            .iter()
+            .map(|(name, value)| (name.to_string(), *value))
+            .collect();
+        initial.insert("Atmospheric Concentrations|HFC23".into(), 15.0);
+        initial.insert("Atmospheric Concentrations|HFC32".into(), 2.0);
+        let mut builder = ModelBuilder::new();
+        builder
+            .with_time_axis(time_axis)
+            .with_component_as(
+                "HalocarbonChemistry",
+                std::sync::Arc::new(HalocarbonChemistry::from_parameters(parameters)),
+            )
+            .with_prescribed_collection(data.clone())
+            .with_initial_values(initial);
+        let template = builder.compile().unwrap();
+        let scenario = template.prepare(data).unwrap();
+        template.instantiate(&scenario, patch).unwrap()
+    }
+
+    fn fgas_boxes(model: &Model, index: usize) -> Vec<FloatValue> {
+        let data = model.timeseries().get_data(ERF_F_GASES).unwrap();
+        data.as_four_box().unwrap().at_time_index(index).unwrap()
+    }
+
+    #[test]
+    fn test_regional_fgas_forcing_starts_from_the_first_step() {
+        let mut model = regional_member(&[], &Patch::new());
+        let first = fgas_boxes(&model, 0);
+        assert!(
+            first.iter().all(|v| v.is_finite() && *v != 0.0),
+            "{first:?}"
+        );
+        model.step();
+        assert_eq!(first, fgas_boxes(&model, 1));
+    }
+
+    #[test]
+    fn test_configured_fgas_forcing_wins_over_the_hook() {
+        let mut patch = Patch::new();
+        patch.with_initial_grid_values(ERF_F_GASES, vec![0.1, 0.2, 0.3, 0.4]);
+        let model = regional_member(&[], &patch);
+        assert_eq!(fgas_boxes(&model, 0), vec![0.1, 0.2, 0.3, 0.4]);
+    }
+
+    #[test]
+    fn test_global_fgas_forcing_has_no_hook() {
+        assert!(component().initialised_variables().is_empty());
     }
 }
