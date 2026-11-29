@@ -88,10 +88,13 @@ The core owns everything else: instantiate, initialise, run, reduce and scheduli
 
 ```python
 class Adapter(Protocol):
-    def compile(self, structure: Mapping[str, Any], time_axis: TimeAxis) -> Template: ...
-    def prepare(self, template: Template, inputs: Inputs) -> Scenario: ...
-    def parameters(self, template: Template) -> ParameterSpace: ...
+    def spec(self, structure: Mapping[str, Any]) -> ModelSpec: ...
+    def inputs(self, spec: ModelSpec, scenario: Any) -> Mapping[str, Prescribed]: ...
+    def parameters(self, spec: ModelSpec) -> ParameterSpace: ...
 ```
+
+The core compiles the spec into a template and prepares the inputs into a scenario,
+so an adapter never touches a template, a builder or Rust storage.
 
 - `Template`, `Scenario` and `Patch` are Rust objects.
   Python sees them as opaque handles, so the fast path never converts them back.
@@ -120,6 +123,29 @@ Today these are:
 A hook reads the component's parameters and the prepared scenario at the first time bound,
 and writes the initial values it owns.
 The hooks run in instantiate, in the order of the coupling plan.
+
+## ModelSpec and ModelSetup
+
+`ModelSpec` stays and becomes the input to compile.
+`ModelSetup` goes, because it is the per-member Python build that the stages remove.
+
+| Today | Proposed |
+| --- | --- |
+| `ModelSpec` components, lags, schema, grid weights | compiled into the template |
+| `ModelSpec` component parameters and initial values | the template's defaults, which a patch overrides |
+| `ModelSpec.bind(prescribed, time_axis)` | the time axis goes to compile, the prescribed data to prepare |
+| `ModelSetup` | a member: template, scenario and patch |
+| `ModelSetup.builder()`, `build()`, `run()` | instantiate and run, in Rust |
+| `ModelSetup.describe()`, `rscm.spec.diff` | the same on a template or a member |
+
+- A model written straight as a `ModelSpec`, with Python or Rust components, needs no adapter of its own.
+  The core compiles it, takes prescribed data as it is, and treats no parameter as variable
+  until a `ParameterSpace` says so.
+- A spec passed to compile must not depend on a scenario or on derived initial values.
+  MAGICC's `setup` breaks this today.
+  It builds the nitrate pattern and initial forcing from the prescribed data,
+  and ClimateUDEB's initial values from the total forcing.
+  Those move to prepare and to the initialise hooks.
 
 ## Runners
 
@@ -156,26 +182,32 @@ This is a breaking release.
 
 - `rscm.magicc.full.from_magicc7`, `emissions_driven.setup_model` and `concentration_driven.setup_model`
   become the MAGICC adapter.
-  Their translation code stays as its internals, split into structure, scenario and parameter parts.
+  MAGICC7 parameter translation moves out of `full.py` into its own module, in Python,
+  which builds every member's patch from a table in one pass.
+  Scenario translation stays with the adapter's `inputs`.
 - `rscm.fair.setup_model` and `rscm.fair.run_ensemble` become the FaIR adapter and a formatter.
 - `rscm.spec.run_all`, `run_builders` and the public `ModelSetup.run` go,
   replaced by `run_ensemble` and `run_one`.
-  Whether `ModelSpec` and `ModelSetup` stay public, as the way to write an adapter, is open.
+  `ModelSetup` goes, and `ModelSpec` stays as the input to compile.
 - The Python `ModelRunner` factory and `DefaultModelRunner` become `calibrate.Runner`.
 - `scripts/bench_ensemble.py` runs through `run_ensemble`.
 
 `Model.checkpoint`, `restore` and `branch` stay, because restarting a run is a separate concern.
 `branch` can later rebuild from a template instead of the builder snapshot.
 
+## Settled decisions
+
+- **MAGICC7 parameters are translated in Python**, in a standalone module rather than in `full.py`.
+  Only translations that profiling shows are slow move to Rust.
+- **`ModelSpec` is extended, `ModelSetup` is replaced**, as above.
+
 ## Open decisions
 
-- **Translating MAGICC7 parameters.** The plan builds patches in bulk in Python
-  and ports to Rust only the translations profiling shows are slow.
-  Porting all of `full.py` to Rust is the alternative, and is not needed for the fast path.
 - **Slow path policy.** Error by default with a list of the offending parameters, or group automatically.
   The plan groups automatically for fixed ensembles and errors for calibration.
-- **Names.** Adapter, template, scenario, patch and parameter space need glossary entries,
+- **Names.** Adapter, template, scenario, patch, member and parameter space need glossary entries,
   and must not clash with `ParameterSet`, which already names a calibration prior.
+  The MAGICC7 translation module needs a name.
 - **Output format.** A dense array plus formatters, or a record per member for small ensembles.
 
 ## Slices
