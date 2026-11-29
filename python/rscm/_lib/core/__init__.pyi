@@ -1371,6 +1371,33 @@ class ParameterSpace:
         """
 
 @final
+class EnsembleOutput:
+    """
+    The named outputs of every member of an ensemble, made by [run_ensemble][].
+
+    A grid output holds its global mean.
+    """
+
+    def __repr__(self) -> str: ...
+    @property
+    def values(self) -> NDArray[np.float64]:
+        """
+        Values with axes (scenario, member, variable, time).
+
+        A failed member's values are NaN.
+        """
+    @property
+    def outputs(self) -> list[str]: ...
+    @property
+    def units(self) -> list[str]:
+        """The unit each output is stored in."""
+    @property
+    def time(self) -> NDArray[np.float64]: ...
+    @property
+    def errors(self) -> list[tuple[int, int, str]]:
+        """Each failed member as ``(scenario, member, message)``, in that order."""
+
+@final
 class ThreadPool:
     """
     A thread pool for building and running models, built once and reused across calls.
@@ -1485,4 +1512,46 @@ def run_builders(
     RuntimeError
         If a run fails, naming the first that did.
         The other models still run to completion.
+    """
+
+def run_ensemble(
+    template: Template,
+    scenarios: Sequence[Scenario],
+    patches: Sequence[Patch],
+    outputs: Sequence[str],
+    *,
+    n_threads: int | None = None,
+    pool: ThreadPool | None = None,
+) -> EnsembleOutput:
+    """
+    Run every pair of scenarios and patches of a template in parallel.
+
+    Each member is instantiated, run and reduced to the named outputs
+    on a worker thread with the GIL released.
+    The results match `Template.instantiate` then `Model.run` bitwise.
+    A member that fails leaves NaN values and an entry in `EnsembleOutput.errors`,
+    and does not stop the others.
+
+    Parameters
+    ----------
+    template
+        Template to instantiate every member from.
+    scenarios
+        Scenarios the template prepared, the first axis of the values.
+    patches
+        Patches to apply in each scenario, the second axis of the values.
+    outputs
+        Names of the variables to keep, the third axis of the values.
+    n_threads
+        Number of threads, or None for one per core.
+    pool
+        Pool to run on instead of ``n_threads``.
+
+    Raises
+    ------
+    ValueError
+        Before running anything, if no output is named,
+        the template does not store an output, naming each with suggestions,
+        another template prepared a scenario,
+        or both ``n_threads`` and ``pool`` are given.
     """

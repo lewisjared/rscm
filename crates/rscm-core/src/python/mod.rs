@@ -140,6 +140,8 @@ pub fn core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<crate::model::ParameterKind>()?;
     m.add_class::<parameter_space::PyParameter>()?;
     m.add_class::<parameter_space::PyParameterSpace>()?;
+    m.add_class::<template::PyEnsembleOutput>()?;
+    m.add_function(wrap_pyfunction!(template::py_run_ensemble, m)?)?;
     m.add_function(wrap_pyfunction!(model::py_build_models, m)?)?;
     m.add_function(wrap_pyfunction!(model::py_run_models, m)?)?;
     m.add_function(wrap_pyfunction!(model::py_run_builders, m)?)?;
