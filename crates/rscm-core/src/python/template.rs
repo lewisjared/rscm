@@ -1,14 +1,17 @@
 use std::collections::HashMap;
 
+use numpy::{PyArray1, PyArray4, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use crate::model::{Patch, PrescribedLayout, Scenario, Template};
+use crate::errors::RSCMError;
+use crate::model::{run_ensemble, Patch, PrescribedLayout, Scenario, Template};
 use crate::python::model::{to_component, warn_all, PyModel, PyRecord};
+use crate::python::pool::{resolve_pool, PyThreadPool};
 use crate::python::timeseries::{time_axis_repr, PyTimeAxis};
 use crate::python::timeseries_collection::PyTimeseriesCollection;
 use crate::python::value_error;
-use crate::timeseries::FloatValue;
+use crate::timeseries::{FloatValue, Time};
 
 /// The name, unit and grid of each prescribed variable of a template's data.
 #[pyclass(module = "rscm._lib.core", frozen, eq)]
@@ -86,13 +89,14 @@ impl PyTemplate {
     #[pyo3(signature = (scenario, patch = None))]
     fn instantiate(
         &self,
+        py: Python<'_>,
         scenario: PyRef<'_, PyScenario>,
         patch: Option<PyRef<'_, PyPatch>>,
     ) -> PyResult<PyModel> {
         let empty = Patch::new();
         let patch = patch.as_deref().map_or(&empty, |p| &p.0);
-        self.0
-            .instantiate(&scenario.0, patch)
+        let scenario = &scenario.0;
+        py.detach(|| self.0.instantiate(scenario, patch))
             .map(PyModel)
             .map_err(value_error)
     }
@@ -171,4 +175,96 @@ impl PyPatch {
     fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+}
+
+/// The named outputs of every member of an ensemble.
+#[pyclass(module = "rscm._lib.core", frozen)]
+#[pyo3(name = "EnsembleOutput")]
+pub struct PyEnsembleOutput {
+    values: Py<PyArray4<FloatValue>>,
+    outputs: Vec<String>,
+    units: Vec<String>,
+    time: Py<PyArray1<Time>>,
+    errors: Vec<(usize, usize, String)>,
+}
+
+#[pymethods]
+impl PyEnsembleOutput {
+    fn __repr__(&self, py: Python<'_>) -> String {
+        format!(
+            "EnsembleOutput(shape={:?}, outputs={:?}, errors={})",
+            self.values.bind(py).shape(),
+            self.outputs,
+            self.errors.len()
+        )
+    }
+
+    /// Values with axes (scenario, member, variable, time), NaN for a failed member.
+    #[getter]
+    fn values(&self, py: Python<'_>) -> Py<PyArray4<FloatValue>> {
+        self.values.clone_ref(py)
+    }
+
+    #[getter]
+    fn outputs(&self) -> Vec<String> {
+        self.outputs.clone()
+    }
+
+    /// The unit each output is stored in.
+    #[getter]
+    fn units(&self) -> Vec<String> {
+        self.units.clone()
+    }
+
+    #[getter]
+    fn time(&self, py: Python<'_>) -> Py<PyArray1<Time>> {
+        self.time.clone_ref(py)
+    }
+
+    /// Each failed member as `(scenario, member, message)`.
+    #[getter]
+    fn errors(&self) -> Vec<(usize, usize, String)> {
+        self.errors.clone()
+    }
+}
+
+/// Run every pair of scenarios and patches of a template in parallel, keeping the named outputs.
+#[pyfunction]
+#[pyo3(
+    name = "run_ensemble",
+    signature = (template, scenarios, patches, outputs, *, n_threads = None, pool = None)
+)]
+pub fn py_run_ensemble(
+    py: Python<'_>,
+    template: PyRef<'_, PyTemplate>,
+    scenarios: Vec<PyRef<'_, PyScenario>>,
+    patches: Vec<PyRef<'_, PyPatch>>,
+    outputs: Vec<String>,
+    n_threads: Option<usize>,
+    pool: Option<PyRef<'_, PyThreadPool>>,
+) -> PyResult<PyEnsembleOutput> {
+    let pool = resolve_pool(n_threads, pool.as_deref())?;
+    let scenarios: Vec<Scenario> = scenarios.iter().map(|s| s.0.clone()).collect();
+    let patches: Vec<Patch> = patches.iter().map(|p| p.0.clone()).collect();
+    let template = &template.0;
+    let output = py.detach(|| run_ensemble(template, &scenarios, &patches, &outputs, &pool));
+    let output = output.map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let mut failed = output.errors;
+    if let Some(i) = failed
+        .iter()
+        .position(|e| matches!(e.error, RSCMError::Interrupt(_)))
+    {
+        return Err(failed.swap_remove(i).error.into());
+    }
+    let errors = failed
+        .into_iter()
+        .map(|e| (e.scenario, e.member, e.error.to_string()))
+        .collect();
+    Ok(PyEnsembleOutput {
+        values: PyArray4::from_owned_array(py, output.values).unbind(),
+        outputs: output.outputs,
+        units: output.units,
+        time: PyArray1::from_owned_array(py, output.time).unbind(),
+        errors,
+    })
 }

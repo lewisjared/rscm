@@ -13,6 +13,7 @@
 
 mod builder;
 mod coupling;
+mod ensemble;
 mod initialise;
 #[cfg(test)]
 mod null_component;
@@ -35,6 +36,7 @@ mod tests;
 pub(crate) use builder::RegionValues;
 pub use builder::{check_grid_weights, ModelBuilder, PrescribedInput};
 pub use coupling::{ComponentCoupling, Coupling, CouplingEdge};
+pub use ensemble::{run_ensemble, EnsembleOutput, MemberError};
 pub use initialise::InitialValues;
 pub use parallel::{build_and_run, build_models, run_each, run_models, Pool};
 pub use parameters::{Parameter, ParameterKind, ParameterSpace, ParameterTarget};

@@ -345,6 +345,23 @@ impl Template {
         &self.step_plan
     }
 
+    /// The name and unit of each variable a member stores, prescribed ones included.
+    pub(crate) fn stored_variables(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.collection
+            .iter()
+            .map(|item| (item.name.as_str(), item.data.unit()))
+    }
+
+    /// Fail unless this template prepared `scenario`.
+    pub(crate) fn check_scenario(&self, scenario: &Scenario) -> RSCMResult<()> {
+        if scenario.template != self.id {
+            return Err(RSCMError::Error(
+                "The scenario was prepared by another template".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Convert prescribed data into storage for this template's members.
     ///
     /// Fails, naming each variable, unless the data has exactly the template's layout,
@@ -512,11 +529,7 @@ impl Template {
         patch: &Patch,
         instances: Instances,
     ) -> RSCMResult<Member> {
-        if scenario.template != self.id {
-            return Err(RSCMError::Error(
-                "The scenario was prepared by another template".to_string(),
-            ));
-        }
+        self.check_scenario(scenario)?;
         let mut member = if patch.is_empty() {
             Member {
                 builder: scenario.builder.clone(),

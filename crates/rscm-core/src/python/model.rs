@@ -379,12 +379,15 @@ impl PyModel {
     #[pyo3(signature = (scenario, patch = None))]
     fn reset(
         &mut self,
+        py: Python<'_>,
         scenario: PyRef<'_, PyScenario>,
         patch: Option<PyRef<'_, PyPatch>>,
     ) -> PyResult<()> {
         let empty = model::Patch::new();
         let patch = patch.as_deref().map_or(&empty, |p| &p.0);
-        self.0.reset(&scenario.0, patch).map_err(value_error)
+        let (model, scenario) = (&mut self.0, &scenario.0);
+        py.detach(|| model.reset(scenario, patch))
+            .map_err(value_error)
     }
 
     fn __reduce__<'py>(&self, py: Python<'py>) -> PyResult<Reduced<'py>> {

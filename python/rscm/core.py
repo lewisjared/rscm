@@ -26,6 +26,8 @@ climate models.
   makes one member's [Patch][] from values by name,
   and [ParameterSpace.patches][rscm.core.ParameterSpace.patches]
   makes one per row of a table.
+- [run_ensemble][rscm.core.run_ensemble] runs every scenario and patch of a template
+  in parallel into an [EnsembleOutput][] of the named outputs.
 - [ThreadPool][] keeps one set of threads for many of those calls.
 
 **Time series**
@@ -91,6 +93,7 @@ rscm.component : Base class for Python components
 """
 
 from rscm._lib.core import (
+    EnsembleOutput,
     FourBoxTimeseries,
     GridType,
     HemisphericTimeseries,
@@ -118,6 +121,7 @@ from rscm._lib.core import (
     VariableSchema,
     build_models,
     run_builders,
+    run_ensemble,
     run_models,
 )
 from rscm._lib.core.spatial import (
@@ -140,6 +144,7 @@ from rscm._lib.core.state import (
 
 __all__ = [
     # Core types
+    "EnsembleOutput",
     "FourBoxGrid",
     "FourBoxRegion",
     "FourBoxSlice",
@@ -180,5 +185,6 @@ __all__ = [
     "VariableSource",
     "build_models",
     "run_builders",
+    "run_ensemble",
     "run_models",
 ]

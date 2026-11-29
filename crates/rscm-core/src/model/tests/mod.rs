@@ -12,6 +12,8 @@ mod basic;
 #[cfg(test)]
 mod coupling;
 #[cfg(test)]
+mod ensemble;
+#[cfg(test)]
 mod grid_validation;
 #[cfg(test)]
 mod grid_weights;
