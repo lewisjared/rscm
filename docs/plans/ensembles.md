@@ -201,7 +201,8 @@ Templates and scenarios are never serialised as compiled objects, so loading kee
 
 A later option, outside the slices: when every scenario shares its prescribed history,
 run the history once per member, checkpoint, and branch into each scenario.
-History is about three quarters of a 1750 to 2100 run, so five scenarios would cost about 2.2 runs instead of 5.
+History is about three quarters of a 1750 to 2100 run,
+so five scenarios would cost about 2.2 runs instead of 5.
 It needs a bitwise parity test of branched against full runs.
 
 ## Runners
