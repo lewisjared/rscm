@@ -143,6 +143,11 @@ pub(super) fn patch(
                 parameter.kind
             )));
         }
+        if parameter.targets.is_empty() {
+            return Err(RSCMError::Error(format!(
+                "Parameter '{name}' has no targets, so a patch cannot set it"
+            )));
+        }
         let encoded = serde_json::to_value(non_finite::Encode(value))
             .map_err(|e| RSCMError::Error(format!("Could not encode parameter '{name}': {e}")))?;
         for target in &parameter.targets {
@@ -166,13 +171,21 @@ pub(super) fn patch(
                     target.pointer
                 ))
             })?;
-            if !is_float(field) {
+            if is_integer(field) {
+                *field = integer(*value).ok_or_else(|| {
+                    RSCMError::Error(format!(
+                        "Parameter '{name}' targets '{}' in component '{label}', which holds an integer, not {value}",
+                        target.pointer
+                    ))
+                })?;
+            } else if is_float(field) {
+                *field = encoded.clone();
+            } else {
                 return Err(RSCMError::Error(format!(
                     "Parameter '{name}' targets '{}' in component '{label}', which holds {field}, not a number",
                     target.pointer
                 )));
             }
-            *field = encoded.clone();
             if !entry.parameters.iter().any(|p| p == name) {
                 entry.parameters.push(name.to_string());
             }
@@ -210,4 +223,22 @@ fn serialise(name: &str, label: &str, component: &C) -> RSCMResult<Value> {
 fn is_float(field: &Value) -> bool {
     matches!(field, Value::Number(_) | Value::String(_))
         && non_finite::Decode::<FloatValue>::deserialize(field).is_ok()
+}
+
+fn is_integer(field: &Value) -> bool {
+    field.is_i64() || field.is_u64()
+}
+
+/// `value` as a JSON integer, or `None` unless it is integral and fits one.
+fn integer(value: FloatValue) -> Option<Value> {
+    if value.fract() != 0.0 {
+        return None;
+    }
+    if (0.0..u64::MAX as FloatValue).contains(&value) {
+        return Some(Value::from(value as u64));
+    }
+    if (i64::MIN as FloatValue..0.0).contains(&value) {
+        return Some(Value::from(value as i64));
+    }
+    None
 }

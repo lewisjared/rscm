@@ -243,6 +243,17 @@ fn an_unknown_component_errors() {
 }
 
 #[test]
+fn a_parameter_with_no_targets_errors() {
+    let mut space = space();
+    space.with_parameter(Parameter::new("idle", ParameterKind::Value, 0.0));
+    let err = template().patch(&space, &[("idle", 1.0)]).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Parameter 'idle' has no targets, so a patch cannot set it"
+    );
+}
+
+#[test]
 fn a_parameter_space_round_trips_through_json() {
     let space = space();
     let json = serde_json::to_string(&space).unwrap();

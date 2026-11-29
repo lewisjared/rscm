@@ -1,4 +1,5 @@
-//! One parameter patches ClimateUDEB's and ForcingAggregation's equilibrium climate sensitivity.
+//! One parameter patches ClimateUDEB's and ForcingAggregation's equilibrium climate sensitivity,
+//! and an integral value patches N2OChemistry's integer stratospheric delay.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -11,10 +12,11 @@ use rscm_core::names::{
     EQUILIBRIUM_CLIMATE_SENSITIVITY, ERF_2XCO2, SURFACE_AIR_TEMPERATURE_CHANGE,
 };
 use rscm_core::timeseries::{FloatValue, TimeAxis};
+use rscm_magicc::chemistry::N2OChemistry;
 use rscm_magicc::climate::ClimateUDEB;
 use rscm_magicc::forcing::ForcingAggregation;
 use rscm_magicc::parameters::{
-    ClimateUDEBParameters, EfficacyClimate, ForcingAggregationParameters,
+    ClimateUDEBParameters, EfficacyClimate, ForcingAggregationParameters, N2OChemistryParameters,
 };
 use serde_json::Value;
 
@@ -80,5 +82,54 @@ fn patching_ecs_matches_rebuilding_both_components() {
     eprintln!(
         "Template::patch of ecs: {:?} per call",
         start.elapsed() / repeats
+    );
+}
+
+fn n2o_template() -> rscm_core::model::Template {
+    let mut builder = ModelBuilder::new();
+    builder
+        .with_time_axis(Arc::new(TimeAxis::from_values(Array::range(
+            1850.0, 1860.0, 1.0,
+        ))))
+        .with_component(Arc::new(N2OChemistry::new()))
+        .with_missing_prescribed_allowed()
+        .with_initial_values(HashMap::from([(
+            "Atmospheric Concentrations|N2O".to_string(),
+            270.0,
+        )]));
+    builder.compile().unwrap()
+}
+
+fn delay_space() -> ParameterSpace {
+    let mut space = ParameterSpace::new();
+    space.with_parameter(
+        Parameter::new("delay", ParameterKind::Value, 1.0)
+            .with_target("N2OChemistry", "/parameters/stratospheric_delay"),
+    );
+    space
+}
+
+#[test]
+fn an_integral_value_patches_an_integer_field() {
+    let patch = n2o_template()
+        .patch(&delay_space(), &[("delay", 3.0)])
+        .unwrap();
+    let expected = N2OChemistry::from_parameters(N2OChemistryParameters {
+        stratospheric_delay: 3,
+        ..Default::default()
+    });
+    let patched = patch.component("N2OChemistry").unwrap();
+    assert_eq!(serialised(patched.as_ref()), serialised(&expected));
+}
+
+#[test]
+fn a_fractional_value_for_an_integer_field_errors() {
+    let err = n2o_template()
+        .patch(&delay_space(), &[("delay", 2.5)])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("'delay'") && err.contains("an integer, not 2.5"),
+        "{err}"
     );
 }

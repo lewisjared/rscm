@@ -339,7 +339,9 @@ impl Template {
     /// A patch replacing each component `values` changes, with every target of each parameter set.
     ///
     /// Fails, naming the parameter, for an unknown name, a kind other than [`Value`](super::ParameterKind::Value),
-    /// a pointer that does not resolve or holds no number, or a Python component.
+    /// a parameter with no targets, a pointer that does not resolve or holds no number,
+    /// a value that is not an integer for an integer field, or a Python component.
+    /// A rebuilt component is deserialised, so a constructor's checks of its parameters do not run.
     pub fn patch(
         &self,
         space: &ParameterSpace,
