@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -9,20 +10,24 @@ import pytest
 
 from rscm.core import Patch, PrescribedLayout
 from rscm.magicc import emissions_driven, full
+from rscm.magicc.model import nitrate_pattern, with_nitrate_pattern
 from rscm.names import Convention
-from rscm.spec import _changed, _flatten
+from rscm.spec import ComponentSpec, _changed, _flatten
 
 from . import full_run
 
 if TYPE_CHECKING:
-    from rscm.core import GridType, Model
-    from rscm.spec import ComponentSpec, ModelSetup, ModelSpec
+    from collections.abc import Mapping
+
+    from rscm.core import GridType, Model, TimeAxis
+    from rscm.magicc.model import Inputs, ModelConfig
+    from rscm.spec import ModelSetup, ModelSpec
 
 MEMBERS = (0, 126, 444)
 
 
-def setup(member: int) -> ModelSetup:
-    """The setup of an AR6 member, as `full_run.ar6_model` builds it."""
+def member_config(member: int) -> tuple[ModelConfig, Inputs, TimeAxis]:
+    """The configuration of an AR6 member, before the setup sets its nitrate pattern."""
     run = full_run.load_ar6(member)
     config, inputs = full.from_magicc7(
         run.time_axis,
@@ -30,7 +35,12 @@ def setup(member: int) -> ModelSetup:
         parameters=run.parameters,
         convention=Convention.MAGICC7,
     )
-    return emissions_driven.setup_model(config, inputs, run.time_axis)
+    return config, inputs, run.time_axis
+
+
+def setup(member: int) -> ModelSetup:
+    """The setup of an AR6 member, as `full_run.ar6_model` builds it."""
+    return emissions_driven.setup_model(*member_config(member))
 
 
 def differs(a: ComponentSpec, b: ComponentSpec) -> bool:
@@ -38,13 +48,15 @@ def differs(a: ComponentSpec, b: ComponentSpec) -> bool:
     return any(_changed(pa.get(k), pb.get(k)) for k in pa.keys() | pb.keys())
 
 
-def patch(first: ModelSetup, member: ModelSetup) -> Patch:
-    """The components and initial values in which `member` differs from `first`."""
-    a, b = first.spec, member.spec
+def patch(
+    a: ModelSpec, member: ModelSetup, components: Mapping[str, ComponentSpec] = {}
+) -> Patch:
+    """``components`` and the rest of what ``member`` changes from ``a``."""
+    b = member.spec
     components = {
         label: spec.build()
-        for label, spec in b.components.items()
-        if differs(a.components[label], spec)
+        for label, spec in {**b.components, **components}.items()
+        if label in components or differs(a.components[label], spec)
     }
     initial_values = {
         name: value
@@ -105,6 +117,41 @@ def test_members_match_built_models(setups):
     template = first.spec.compile(first.time_axis, layout)
     for member in setups:
         scenario = template.prepare(member.collection())
-        model = template.instantiate(scenario, patch(first, member))
+        model = template.instantiate(scenario, patch(first.spec, member))
         model.run()
         assert_same_timeseries(model, member.run())
+
+
+def without_nitrate_pattern(spec: ModelSpec, config: ModelConfig) -> ModelSpec:
+    """``spec`` with ForcingAggregation as configured, before setup sets the pattern."""
+    label = "ForcingAggregation"
+    builder = spec.components[label].builder
+    parameters = config["components"][label]
+    components = {**spec.components, label: ComponentSpec(builder, parameters)}
+    return dataclasses.replace(spec, components=components)
+
+
+def test_members_set_their_nitrate_pattern(setups):
+    """One template serves every member, each patching in its own nitrate pattern."""
+    first = setups[0]
+    label = "ForcingAggregation"
+    spec = without_nitrate_pattern(first.spec, member_config(MEMBERS[0])[0])
+    assert differs(spec.components[label], first.spec.components[label])
+    collection = first.collection()
+    template = spec.compile(first.time_axis, PrescribedLayout.of(collection))
+    scenario = template.prepare(collection)
+    time = list(template.time_axis.values())
+    patterns = set()
+    for member, expected in zip(MEMBERS, setups):
+        config = member_config(member)[0]
+        pattern = nitrate_pattern(config, collection, time)
+        assert pattern is not None
+        patterns.add(tuple(pattern))
+        parameters = with_nitrate_pattern(config, pattern)["components"][label]
+        replacement = ComponentSpec(spec.components[label].builder, parameters)
+        model = template.instantiate(
+            scenario, patch(spec, expected, {label: replacement})
+        )
+        model.run()
+        assert_same_timeseries(model, expected.run())
+    assert len(patterns) == len(MEMBERS)
