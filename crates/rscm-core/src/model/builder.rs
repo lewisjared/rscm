@@ -524,8 +524,8 @@ impl ModelBuilder {
     /// Any unneeded timeseries will be ignored.
     /// [`Self::build`] stores the data as [`Self::with_prescribed_variable`] does.
     pub fn with_prescribed_collection(&mut self, collection: TimeseriesCollection) -> &mut Self {
-        for item in collection {
-            self.prescribed_variables.set_data(item.name, item.data);
+        for item in collection.into_items() {
+            self.prescribed_variables.set_item(item);
         }
         self
     }

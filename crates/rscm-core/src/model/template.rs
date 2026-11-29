@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::component::{GridType, VariableDefinition};
 use crate::errors::{close_matches, RSCMError, RSCMResult};
 use crate::timeseries::{FloatValue, TimeAxis};
-use crate::timeseries_collection::{TimeseriesCollection, TimeseriesData};
+use crate::timeseries_collection::{TimeseriesCollection, TimeseriesData, TimeseriesItem};
 
 use super::builder::{InitialValue, ModelBuilder, RegionValues};
 use super::plan::StepPlan;
@@ -110,32 +110,59 @@ impl PrescribedLayout {
 ///
 /// It holds everything [`ModelBuilder::build`] decides except the prescribed values,
 /// so every member shares its graph, storage layout and step plan.
+/// A clone shares all of it.
 #[derive(Debug, Clone)]
 pub struct Template {
     id: u64,
     /// The builder compiled, without its prescribed data.
     builder: Arc<ModelBuilder>,
-    layout: PrescribedLayout,
+    layout: Arc<PrescribedLayout>,
     time_axis: Arc<TimeAxis>,
-    graph: CGraph,
+    graph: Arc<CGraph>,
     /// The node of each component, aligned with the builder's labels.
-    nodes: Vec<NodeIndex>,
+    nodes: Arc<[NodeIndex]>,
     /// Empty storage with the builder's initial values, in the order the step plan's slots index.
-    collection: TimeseriesCollection,
+    collection: Arc<TimeseriesCollection>,
     /// Variables read from prescribed data.
-    prescribed: HashSet<String>,
-    step_plan: StepPlan,
+    prescribed: Arc<HashSet<String>>,
+    step_plan: Arc<StepPlan>,
 }
 
 /// Prescribed data converted for one [`Template`], to instantiate any number of members from.
+///
+/// Members share its series until they write to one.
 #[derive(Debug, Clone)]
 pub struct Scenario {
     template: u64,
     /// Each prescribed series in its storage unit and on the time axis, keyed by slot.
-    series: Vec<(usize, TimeseriesData)>,
-    /// The data as given, which each member's builder keeps so its record is self-contained.
-    source: TimeseriesCollection,
+    series: Vec<(usize, Arc<TimeseriesItem>)>,
+    /// The template's builder with the data as given, so a member's record is self-contained.
+    builder: Arc<ModelBuilder>,
     warnings: Vec<String>,
+}
+
+/// A validated [`Patch`] for one scenario, ready to apply to a member's storage.
+struct Member {
+    builder: Arc<ModelBuilder>,
+    components: Vec<(NodeIndex, C)>,
+    /// The first values of variables no prescribed data fills, by slot.
+    first_values: Vec<(usize, Vec<FloatValue>)>,
+}
+
+impl Member {
+    /// Apply this and `scenario` to a graph and storage at their template's first step.
+    fn fill(&self, scenario: &Scenario, graph: &mut CGraph, collection: &mut TimeseriesCollection) {
+        for (node, component) in &self.components {
+            graph[*node] = component.clone();
+        }
+        let items = collection.items_mut();
+        for (slot, series) in &scenario.series {
+            items[*slot] = series.clone();
+        }
+        for (slot, values) in &self.first_values {
+            set_first(collection.data_mut(*slot), values);
+        }
+    }
 }
 
 impl Scenario {
@@ -201,13 +228,13 @@ impl Template {
         Self {
             id: NEXT_TEMPLATE.fetch_add(1, Ordering::Relaxed),
             builder: Arc::new(builder),
-            layout,
+            layout: Arc::new(layout),
             time_axis,
-            graph,
-            nodes,
-            collection,
-            prescribed,
-            step_plan,
+            graph: Arc::new(graph),
+            nodes: nodes.into(),
+            collection: Arc::new(collection),
+            prescribed: Arc::new(prescribed),
+            step_plan: Arc::new(step_plan),
         }
     }
 
@@ -267,12 +294,15 @@ impl Template {
                 // Data on another grid than storage is ignored, as when building.
                 _ => continue,
             };
-            series.push((slot, stored));
+            let name = name.clone();
+            series.push((slot, Arc::new(TimeseriesItem { data: stored, name })));
         }
+        let mut builder = (*self.builder).clone();
+        builder.prescribed_variables = prescribed;
         Ok(Scenario {
             template: self.id,
             series,
-            source: prescribed,
+            builder: Arc::new(builder),
             warnings,
         })
     }
@@ -284,27 +314,78 @@ impl Template {
     /// Fails for a scenario another template prepared, an initial value for an unknown variable,
     /// or a replacement component of another type or with other definitions.
     pub fn instantiate(&self, scenario: &Scenario, patch: &Patch) -> RSCMResult<Model> {
+        let member = self.member(scenario, patch)?;
+        let mut graph = (*self.graph).clone();
+        let mut collection = (*self.collection).clone();
+        member.fill(scenario, &mut graph, &mut collection);
+        Ok(Model::from_plan(
+            graph,
+            collection,
+            self.time_axis.clone(),
+            self.step_plan.clone(),
+            member.builder,
+            self.clone(),
+        ))
+    }
+
+    /// Return `graph` and `collection`, made from this template, to its first step for `scenario`.
+    ///
+    /// Storage no clone of the template shares has its values copied back in place.
+    pub(super) fn reset(
+        &self,
+        scenario: &Scenario,
+        patch: &Patch,
+        graph: &mut CGraph,
+        collection: &mut TimeseriesCollection,
+    ) -> RSCMResult<Arc<ModelBuilder>> {
+        let member = self.member(scenario, patch)?;
+        for node in graph.node_indices() {
+            graph[node] = self.graph[node].clone();
+        }
+        for (item, initial) in collection
+            .items_mut()
+            .iter_mut()
+            .zip(self.collection.items())
+        {
+            if Arc::ptr_eq(item, initial) {
+                continue;
+            }
+            match Arc::get_mut(item) {
+                Some(owned) => owned
+                    .data
+                    .copy_steps_from(&initial.data, initial.data.len()),
+                None => *item = initial.clone(),
+            }
+        }
+        member.fill(scenario, graph, collection);
+        Ok(member.builder)
+    }
+
+    /// Check `patch` against this template and `scenario`, without changing any storage.
+    fn member(&self, scenario: &Scenario, patch: &Patch) -> RSCMResult<Member> {
         if scenario.template != self.id {
             return Err(RSCMError::Error(
                 "The scenario was prepared by another template".to_string(),
             ));
         }
-        let mut builder = (*self.builder).clone();
-        builder.prescribed_variables = scenario.source.clone();
-
-        let mut graph = self.graph.clone();
+        if patch.is_empty() {
+            return Ok(Member {
+                builder: scenario.builder.clone(),
+                components: Vec::new(),
+                first_values: Vec::new(),
+            });
+        }
+        let mut builder = (*scenario.builder).clone();
+        let mut components = Vec::with_capacity(patch.components.len());
         for (label, component) in &patch.components {
             let node = self.nodes[builder.replace_component(label, component.clone())?];
-            check_same_definitions(label, &graph[node].definitions(), &component.definitions())?;
-            graph[node] = component.clone();
+            let existing = self.graph[node].definitions();
+            check_same_definitions(label, &existing, &component.definitions())?;
+            components.push((node, component.clone()));
         }
-
-        let mut collection = self.collection.clone();
-        for (slot, series) in &scenario.series {
-            *collection.data_mut(*slot) = series.clone();
-        }
-        let filled: HashSet<usize> = scenario.series.iter().map(|(slot, _)| *slot).collect();
+        let mut first_values = Vec::with_capacity(patch.initial_values.len());
         for (name, values) in &patch.initial_values {
+            let collection = &self.collection;
             let slot = collection.position(name).ok_or_else(|| {
                 let names: Vec<&str> = collection.iter().map(|item| item.name.as_str()).collect();
                 RSCMError::UnknownInitialValue {
@@ -316,22 +397,19 @@ impl Template {
                 values: values.clone(),
                 unit: None,
             };
-            let data = collection.data_mut(slot);
+            let data = &collection.items()[slot].data;
             let resolved = initial.resolve(name, data.unit(), data.grid())?;
             // Prescribed data supplies its own first value, as when building.
-            if !filled.contains(&slot) {
-                set_first(data, &resolved);
+            if !scenario.series.iter().any(|(filled, _)| *filled == slot) {
+                first_values.push((slot, resolved));
             }
             builder.with_initial_value(name.clone(), initial.values, None);
         }
-
-        Ok(Model::from_plan(
-            graph,
-            collection,
-            self.time_axis.clone(),
-            self.step_plan.clone(),
-            Arc::new(builder),
-        ))
+        Ok(Member {
+            builder: Arc::new(builder),
+            components,
+            first_values,
+        })
     }
 }
 

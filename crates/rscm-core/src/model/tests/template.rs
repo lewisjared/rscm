@@ -341,3 +341,70 @@ fn a_member_checkpoint_restores_and_runs_on_bitwise() {
     restored.run();
     assert_eq!(bits(&restored), through);
 }
+
+/// Emissions twice those of [`scenario_data`].
+fn doubled_scenario_data() -> TimeseriesCollection {
+    let mut doubled = emissions("GtC / yr");
+    for index in 0..doubled.len() {
+        let value = doubled.at_scalar(index).unwrap();
+        doubled.set(index, crate::spatial::ScalarRegion::Global, 2.0 * value);
+    }
+    let mut collection = TimeseriesCollection::new();
+    collection.add_timeseries("Emissions".into(), doubled);
+    collection
+}
+
+#[test]
+fn a_reset_member_matches_a_fresh_one_bitwise() {
+    let template = base().compile().unwrap();
+    let first = template.prepare(scenario_data("GtC / yr")).unwrap();
+    let second = template.prepare(doubled_scenario_data()).unwrap();
+    let mut faster = Patch::new();
+    faster
+        .with_component(
+            "Fast",
+            Arc::new(Pile {
+                rate: 3.0,
+                unit: "GtC".into(),
+            }),
+        )
+        .with_initial_value("Stock", 5.0);
+    let mut warmer = Patch::new();
+    warmer.with_initial_grid_values("Heat", vec![1.0, 2.0, 3.0, 4.0]);
+
+    let mut fresh = template.instantiate(&second, &warmer).unwrap();
+    fresh.run();
+    let mut member = template.instantiate(&first, &faster).unwrap();
+    member.run();
+    assert_ne!(bits(&member), bits(&fresh));
+
+    member.reset(&second, &warmer).unwrap();
+    assert_eq!(member.time_index(), 0);
+    member.run();
+    assert_eq!(bits(&member), bits(&fresh));
+    assert_eq!(
+        member.checkpoint().unwrap().to_json().unwrap(),
+        fresh.checkpoint().unwrap().to_json().unwrap()
+    );
+
+    member.reset(&first, &Patch::new()).unwrap();
+    assert_eq!(run(member), run(base().build().unwrap()));
+}
+
+#[test]
+fn a_reset_to_another_templates_scenario_errors_and_changes_nothing() {
+    let template = base().compile().unwrap();
+    let other = base().compile().unwrap();
+    let scenario = template.prepare(scenario_data("GtC / yr")).unwrap();
+    let foreign = other.prepare(scenario_data("GtC / yr")).unwrap();
+    let mut member = template.instantiate(&scenario, &Patch::new()).unwrap();
+    for _ in 0..3 {
+        member.step();
+    }
+    let before = bits(&member);
+
+    let err = member.reset(&foreign, &Patch::new()).unwrap_err();
+    assert!(err.to_string().contains("another template"), "{err}");
+    assert_eq!(member.time_index(), 3);
+    assert_eq!(bits(&member), before);
+}
