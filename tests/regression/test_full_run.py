@@ -707,7 +707,9 @@ def _nitrate_cloud(config, inputs, time):
         d.name for d in builder.build().definitions() if d.role == VariableRole.Input
     ]
     forcing = builder.forcing({n: inputs[n][0] for n in names}, list(time))
-    resolved = magicc_model.with_nitrate_pattern(config, inputs, list(time))
+    drivers = {n: values for n, (values, _) in inputs.items()}
+    pattern = magicc_model.nitrate_pattern(config, drivers, list(time))
+    resolved = magicc_model.with_nitrate_pattern(config, pattern)
     agents = resolved["components"]["ForcingAggregation"]["agents"]
     nitrate = next(a for a in agents if a["variable"] == magicc_model.NITRATE_FOSSIL)
     return forcing, nitrate["regional_pattern"]

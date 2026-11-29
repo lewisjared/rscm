@@ -89,6 +89,7 @@ __all__ = [
     "check_axis",
     "check_on_axis",
     "component_specs",
+    "nitrate_pattern",
     "setup",
     "with_lags",
     "with_nitrate_pattern",
@@ -313,32 +314,53 @@ def component_specs(
 NITRATE_FOSSIL = child(child(ERF_AEROSOLS_DIRECT_EFFECT, "NO3"), "Fossil")
 
 
-def with_nitrate_pattern(
+def nitrate_pattern(
     config: ModelConfig,
-    prescribed: Mapping[str, tuple[ArrayLike, str]],
+    drivers: Mapping[str, ArrayLike] | TimeseriesCollection,
     time: Sequence[float],
-) -> ModelConfig:
-    """``config`` with the nitrate agent's pattern from `NitrateCloudForcing`.
+) -> list[float] | None:
+    """Return the nitrate agent's pattern from ``config``'s `NitrateCloudForcing`.
 
-    MAGICC7 takes it from nitrate forcing in ``nitrate.efficacy_pattern_year``,
-    and without that year the agent keeps its pattern.
-    ``prescribed`` holds the component's inputs on ``time``,
-    and without them the agent keeps its pattern too.
+    MAGICC7 takes it from nitrate forcing in ``nitrate.efficacy_pattern_year``.
+    ``drivers`` holds the component's inputs on ``time``,
+    such as the collection a scenario is prepared from.
+    Without that year or those inputs this returns None,
+    and the agent keeps its pattern.
     """
     nitrate = config["components"].get("NitrateCloudForcing") or {}
     year = nitrate.get("nitrate", {}).get("efficacy_pattern_year")
     if year is None:
-        return config
+        return None
     builder = NitrateCloudForcingBuilder.from_parameters(cast("Any", nitrate))
     definitions = builder.build().definitions()
     names = [d.name for d in definitions if d.role == VariableRole.Input]
-    if not all(name in prescribed for name in names):
+    if not all(name in drivers for name in names):
+        return None
+
+    def values(name: str) -> NDArray[np.float64]:
+        value = drivers[name]
+        if isinstance(drivers, TimeseriesCollection):
+            value = cast("Any", value).values()
+        return np.asarray(value, dtype=np.float64)
+
+    inputs = {name: values(name) for name in names}
+    return list(builder.nitrate_pattern(inputs, list(time), float(year)))
+
+
+def with_nitrate_pattern(
+    config: ModelConfig, pattern: Sequence[float] | None
+) -> ModelConfig:
+    """``config`` with ``pattern`` as the nitrate agent's, or unchanged for None.
+
+    `nitrate_pattern` calculates it.
+    """
+    if pattern is None:
         return config
-    inputs = {name: np.asarray(prescribed[name][0], dtype=np.float64) for name in names}
-    pattern = list(builder.nitrate_pattern(inputs, list(time), float(year)))
     aggregation = config["components"]["ForcingAggregation"]
     agents = [
-        {**a, "regional_pattern": pattern} if a["variable"] == NITRATE_FOSSIL else a
+        {**a, "regional_pattern": list(pattern)}
+        if a["variable"] == NITRATE_FOSSIL
+        else a
         for a in aggregation["agents"]
     ]
     components = {
@@ -470,7 +492,8 @@ def setup(  # noqa: PLR0913
     v.raise_if_any()
     time = np.asarray(time_axis.values(), dtype=np.float64)
     prescribed = _on_axis(v, inputs, time)
-    config = with_nitrate_pattern(config, prescribed, list(time))
+    drivers = {key: values for key, (values, _) in prescribed.items()}
+    config = with_nitrate_pattern(config, nitrate_pattern(config, drivers, list(time)))
     specs = component_specs(config, required=required, optional=optional)
     components = {key: spec.build() for key, spec in specs.items()}
     _check_read(v, inputs, components.values())
@@ -484,7 +507,7 @@ def setup(  # noqa: PLR0913
     aggregation = specs["ForcingAggregation"]
     total, boxes = aggregation.configure().aggregate(
         _initial_forcing(aggregation.parameters["agents"], first, given),
-        {key: values for key, (values, _) in prescribed.items()},
+        drivers,
         list(time),
     )
     sea_level = {}
