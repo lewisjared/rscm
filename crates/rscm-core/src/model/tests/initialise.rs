@@ -283,3 +283,54 @@ fn restored_and_branched_models_keep_the_records_first_values() {
     let (branched, _) = template.branch(&scenario, &patch, &record).unwrap();
     assert_eq!(first(&branched, "Pool"), 99.0);
 }
+
+#[test]
+fn a_replacement_that_initialises_other_variables_fails() {
+    let grow = Grow {
+        lists: true,
+        sets: Some(3.0),
+    };
+    let builder = builder(seed(2.0), grow, &[("Pool", 1.0)]);
+    let mut patch = Patch::new();
+    patch.with_component("Grow", Arc::new(no_hook()));
+    let err = instantiate(&builder, &patch).unwrap_err().to_string();
+    assert_eq!(
+        err,
+        "Component 'Grow' cannot be replaced by one that initialises other variables, \
+         it initialises none, the template's Level"
+    );
+}
+
+#[test]
+fn a_reset_whose_hook_fails_leaves_a_consistent_first_step() {
+    let template = builder(seed(2.0), no_hook(), &[("Level", 3.0)])
+        .compile()
+        .unwrap();
+    let scenario = template.prepare(TimeseriesCollection::new()).unwrap();
+    let mut model = template.instantiate(&scenario, &Patch::new()).unwrap();
+    model.run();
+
+    let idle = Arc::new(Seed {
+        factor: None,
+        level_unit: "ppb".into(),
+    });
+    let mut patch = Patch::new();
+    patch.with_component("Seed", idle);
+    let err = model.reset(&scenario, &patch).unwrap_err();
+    assert!(
+        matches!(&err, RSCMError::MissingInitialValue { variable, .. } if variable == "Pool"),
+        "{err}"
+    );
+    assert_eq!(model.time_index(), 0);
+    let json = model.checkpoint().unwrap().to_json().unwrap();
+    assert!(json.contains(r#""factor":null"#), "{json}");
+
+    model.reset(&scenario, &Patch::new()).unwrap();
+    model.run();
+    let mut fresh = template.instantiate(&scenario, &Patch::new()).unwrap();
+    fresh.run();
+    assert_eq!(
+        model.checkpoint().unwrap().to_json().unwrap(),
+        fresh.checkpoint().unwrap().to_json().unwrap()
+    );
+}

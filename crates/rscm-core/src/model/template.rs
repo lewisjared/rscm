@@ -416,13 +416,15 @@ impl Template {
     /// Return `graph` and `collection`, made from this template, to its first step for `scenario`.
     ///
     /// Storage nothing else shares has the template's or scenario's values copied back in place.
+    /// Fails, changing nothing, unless the patch is valid.
+    /// Otherwise returns the member's builder with the result of its initialise hooks.
     pub(super) fn reset(
         &self,
         scenario: &Scenario,
         patch: &Patch,
         graph: &mut CGraph,
         collection: &mut TimeseriesCollection,
-    ) -> RSCMResult<Arc<ModelBuilder>> {
+    ) -> RSCMResult<(Arc<ModelBuilder>, RSCMResult<()>)> {
         let member = self.member(scenario, patch)?;
         for node in graph.node_indices() {
             graph[node] = self.graph[node].clone();
@@ -441,8 +443,8 @@ impl Template {
             }
         }
         member.apply(graph, collection);
-        member.initialise(scenario, &self.step_plan, graph, collection)?;
-        Ok(member.builder)
+        let hooks = member.initialise(scenario, &self.step_plan, graph, collection);
+        Ok((member.builder, hooks))
     }
 
     /// Check `patch` against this template and `scenario`, without changing any storage.
@@ -465,6 +467,7 @@ impl Template {
             let node = self.nodes[builder.replace_component(label, component.clone())?];
             let existing = self.graph[node].definitions();
             check_same_definitions(label, &existing, &component.definitions())?;
+            check_same_initialised(label, &self.graph[node], component)?;
             components.push((node, component.clone()));
         }
         let mut first_values = Vec::with_capacity(patch.initial_values.len());
@@ -636,6 +639,32 @@ fn check_same_definitions(
             "Component '{label}' cannot be replaced by one with other definitions, {detail}"
         ))),
     }
+}
+
+/// Fail unless a replacement for `label` initialises exactly the variables of the component it replaces.
+fn check_same_initialised(label: &str, existing: &C, replacement: &C) -> RSCMResult<()> {
+    let sorted = |component: &C| {
+        let mut names = component.initialised_variables();
+        names.sort();
+        names
+    };
+    let (existing, replacement) = (sorted(existing), sorted(replacement));
+    if existing == replacement {
+        return Ok(());
+    }
+    let show = |names: &[String]| {
+        if names.is_empty() {
+            "none".to_string()
+        } else {
+            names.join(", ")
+        }
+    };
+    Err(RSCMError::Error(format!(
+        "Component '{label}' cannot be replaced by one that initialises other variables, \
+         it initialises {}, the template's {}",
+        show(&replacement),
+        show(&existing)
+    )))
 }
 
 /// How `replacement` differs from `existing`, or `None` when they are the same.
