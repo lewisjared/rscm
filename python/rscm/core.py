@@ -14,6 +14,12 @@ climate models.
 - [Record][] is a model's spec and state at one step, to restore or branch a model from.
 - [build_models][] and [run_models][] build and run many models in parallel.
 - [run_builders][] builds and runs models as an iterable yields their builders.
+- [Template][] is a model compiled once by `ModelBuilder.compile`.
+  [Template.prepare][rscm.core.Template.prepare] converts prescribed data
+  into a [Scenario][],
+  and [Template.instantiate][rscm.core.Template.instantiate] makes a member from it
+  with a [Patch][] of replacement components and initial values.
+  [PrescribedLayout][] is the variables, units and grids a template's data must have.
 - [ThreadPool][] keeps one set of threads for many of those calls.
 
 **Time series**
@@ -85,9 +91,13 @@ from rscm._lib.core import (
     InterpolationStrategy,
     Model,
     ModelBuilder,
+    Patch,
     PrescribedInput,
+    PrescribedLayout,
     PythonComponent,
     Record,
+    Scenario,
+    Template,
     ThreadPool,
     TimeAxis,
     Timeseries,
@@ -135,12 +145,16 @@ __all__ = [
     "InterpolationStrategy",
     "Model",
     "ModelBuilder",
+    "Patch",
     "PrescribedInput",
+    "PrescribedLayout",
     "PythonComponent",
     "Record",
     "ScalarGrid",
     "ScalarRegion",
+    "Scenario",
     "StateValue",
+    "Template",
     "ThreadPool",
     "TimeAxis",
     "Timeseries",

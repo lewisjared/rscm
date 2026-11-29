@@ -52,6 +52,8 @@ if TYPE_CHECKING:
         GridType,
         Model,
         PrescribedInput,
+        PrescribedLayout,
+        Template,
         ThreadPool,
         TimeAxis,
         VariableSchema,
@@ -165,6 +167,32 @@ class ModelSpec:
         object.__setattr__(self, "initial_grid_values", lists(self.initial_grid_values))
         object.__setattr__(self, "grid_weights", lists(self.grid_weights))
 
+    def builder(self, time_axis: TimeAxis) -> ModelBuilder:
+        """Return a model builder holding everything in the spec but prescribed data."""
+        builder = ModelBuilder().with_time_axis(time_axis)
+        if self.schema is not None:
+            builder.with_schema(self.schema)
+        for grid, weights in self.grid_weights.items():
+            builder.with_grid_weights(grid, list(weights))
+        for label, component in self.components.items():
+            builder.with_component_as(label, component.build())
+        for lag in self.lags:
+            lag.add_to(builder)
+        builder.with_initial_values(dict(self.initial_values))
+        builder.with_initial_grid_values(
+            {name: list(values) for name, values in self.initial_grid_values.items()}
+        )
+        return builder
+
+    def compile(self, time_axis: TimeAxis, layout: PrescribedLayout) -> Template:
+        """Compile the model once, for prescribed data with ``layout``.
+
+        [Template.prepare][rscm.core.Template.prepare] converts each scenario's data,
+        and [Template.instantiate][rscm.core.Template.instantiate]
+        makes a member from it.
+        """
+        return self.builder(time_axis).with_prescribed_layout(layout).compile()
+
     def bind(
         self, prescribed: Mapping[str, Prescribed], time_axis: TimeAxis
     ) -> ModelSetup:
@@ -182,26 +210,17 @@ class ModelSetup:
 
     def builder(self) -> ModelBuilder:
         """Return a model builder holding everything in the setup."""
-        spec = self.spec
-        builder = ModelBuilder().with_time_axis(self.time_axis)
-        if spec.schema is not None:
-            builder.with_schema(spec.schema)
-        for grid, weights in spec.grid_weights.items():
-            builder.with_grid_weights(grid, list(weights))
-        for label, component in spec.components.items():
-            builder.with_component_as(label, component.build())
-        for lag in spec.lags:
-            lag.add_to(builder)
+        builder = self.spec.builder(self.time_axis)
         # A collection ignores scenario variables this model does not read.
-        scenario = TimeseriesCollection()
-        for name, timeseries in self.prescribed.items():
-            scenario.add_timeseries(name, timeseries)
-        builder.with_prescribed_collection(scenario)
-        builder.with_initial_values(dict(spec.initial_values))
-        builder.with_initial_grid_values(
-            {name: list(values) for name, values in spec.initial_grid_values.items()}
-        )
+        builder.with_prescribed_collection(self.collection())
         return builder
+
+    def collection(self) -> TimeseriesCollection:
+        """Return the prescribed data as a collection, to prepare for a template."""
+        collection = TimeseriesCollection()
+        for name, timeseries in self.prescribed.items():
+            collection.add_timeseries(name, timeseries)
+        return collection
 
     def prescribed_inputs(self) -> list[PrescribedInput]:
         """Return every input no component produces, and whether it is supplied."""

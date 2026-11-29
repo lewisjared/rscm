@@ -798,6 +798,24 @@ class ModelBuilder:
         Each is marked with whether prescribed data or an initial value supplies it.
         `build` fails if any is not supplied.
         """
+    def with_prescribed_layout(self, layout: PrescribedLayout) -> Self:
+        """
+        Compile against a layout in place of the prescribed data's.
+
+        `Template.prepare` then fails for data that does not match it.
+        """
+    def compile(self) -> Template:
+        """
+        Plan the model once, for `Template.instantiate` to make many members from.
+
+        Does everything `build` does except store prescribed data,
+        of which it uses only the layout.
+
+        Raises
+        ------
+        ValueError
+            If the provided information is inconsistent or incomplete.
+        """
     def build(self) -> Model:
         """
         Build a concrete model from the provided information.
@@ -1078,6 +1096,88 @@ class Record:
         ValueError
             If the record has another format than this rscm reads.
         """
+
+@final
+class PrescribedLayout:
+    """The name, unit and grid of each prescribed variable of a template's data."""
+
+    @staticmethod
+    def of(collection: TimeseriesCollection) -> PrescribedLayout:
+        """Return the layout of the data in a collection."""
+    def __len__(self) -> int: ...
+    def __contains__(self, name: str) -> bool: ...
+    def __eq__(self, other: object) -> bool: ...
+    def __repr__(self) -> str: ...
+
+@final
+class Template:
+    """
+    A model planned once, to instantiate many members from.
+
+    Made by `ModelBuilder.compile`.
+    Every member shares its graph, storage layout and step plan.
+    """
+
+    def __repr__(self) -> str: ...
+    @property
+    def layout(self) -> PrescribedLayout:
+        """The layout prescribed data must match."""
+    @property
+    def time_axis(self) -> TimeAxis: ...
+    def prepare(self, prescribed: TimeseriesCollection) -> Scenario:
+        """
+        Convert prescribed data once, for any number of members.
+
+        Warns with a `UserWarning` for data that has to be extrapolated
+        to cover the time axis.
+
+        Raises
+        ------
+        ValueError
+            If the data does not have exactly the template's layout,
+            naming each variable that differs,
+            or a unit cannot be converted into the stored one.
+        """
+    def instantiate(self, scenario: Scenario, patch: Patch | None = None) -> Model:
+        """
+        Make an unrun model from a scenario, with a patch applied.
+
+        Raises
+        ------
+        ValueError
+            If another template prepared the scenario,
+            an initial value names an unknown variable,
+            or a replacement component has another type or other definitions.
+        """
+
+@final
+class Scenario:
+    """Prescribed data converted for one template, made by `Template.prepare`."""
+
+    def __repr__(self) -> str: ...
+    @property
+    def warnings(self) -> list[str]:
+        """Warnings from preparing the data, such as extrapolated data."""
+
+@final
+class Patch:
+    """
+    What one member changes from its template.
+
+    Each component replaces the one with the same label,
+    and must have its type and exactly its definitions.
+    Initial values are in the unit the template stores each variable in.
+    Grid values are one per region, in grid order.
+    """
+
+    def __init__(
+        self,
+        components: Mapping[str, RustComponent | PythonComponent | Component]
+        | None = None,
+        initial_values: Mapping[str, F] | None = None,
+        initial_grid_values: Mapping[str, list[F]] | None = None,
+    ) -> None: ...
+    def is_empty(self) -> bool: ...
 
 @final
 class ThreadPool:

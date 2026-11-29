@@ -3,6 +3,7 @@ use crate::errors::{RSCMError, RSCMResult};
 use crate::model::{self, Model, ModelBuilder, RegionValues};
 use crate::python::component::{PyPythonComponent, PythonComponent};
 use crate::python::pool::{resolve_pool, PyThreadPool};
+use crate::python::template::{PyPrescribedLayout, PyTemplate};
 use crate::python::timeseries::{time_axis_repr, PyTimeAxis, Reduced};
 use crate::python::timeseries_collection::{extract_timeseries_data, PyTimeseriesCollection};
 use crate::python::PyRustComponent;
@@ -20,7 +21,7 @@ use std::sync::Arc;
 pub struct PyModelBuilder(pub ModelBuilder);
 
 /// A Rust component, a `PythonComponent` or an `rscm.component.Component` instance as a component.
-fn to_component(
+pub(crate) fn to_component(
     component: Bound<'_, PyAny>,
 ) -> PyResult<Arc<dyn crate::component::Component + Send + Sync>> {
     if let Ok(rust) = component.cast::<PyRustComponent>() {
@@ -216,6 +217,23 @@ impl PyModelBuilder {
     /// `build` fails if any is not supplied.
     fn prescribed_inputs(&self) -> Vec<model::PrescribedInput> {
         self.0.prescribed_inputs()
+    }
+
+    /// Use `layout` in place of the prescribed data's when compiling.
+    fn with_prescribed_layout<'py>(
+        mut self_: PyRefMut<'py, Self>,
+        layout: PyRef<'py, PyPrescribedLayout>,
+    ) -> PyRefMut<'py, Self> {
+        self_.0.with_prescribed_layout(layout.0.clone());
+        self_
+    }
+
+    /// Plan the model once without its prescribed data, raising ValueError if it is inconsistent.
+    fn compile(&self) -> PyResult<PyTemplate> {
+        self.0
+            .compile()
+            .map(PyTemplate)
+            .map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
     /// Build the model, raising ValueError if it is inconsistent and warning about extrapolated data.
@@ -425,7 +443,7 @@ impl PyRecord {
 }
 
 /// Raise each message as a `UserWarning` pointing at the caller.
-fn warn_all(py: Python<'_>, messages: &[String]) -> PyResult<()> {
+pub(crate) fn warn_all(py: Python<'_>, messages: &[String]) -> PyResult<()> {
     let category = py.get_type::<PyUserWarning>();
     for message in messages {
         PyErr::warn(py, &category, &CString::new(message.as_str())?, 1)?;
