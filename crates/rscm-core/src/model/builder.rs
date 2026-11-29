@@ -497,6 +497,61 @@ impl ModelBuilder {
         self.labels.iter().map(String::as_str).zip(&self.components)
     }
 
+    /// How `other`'s lags, schema or grid weights differ from this builder's, or `None` when they match.
+    pub(super) fn coupling_difference(&self, other: &ModelBuilder) -> Option<String> {
+        if self.lagged_variables != other.lagged_variables
+            || self.lagged_edges != other.lagged_edges
+        {
+            let lags = |builder: &ModelBuilder| {
+                let variables = builder.lagged_variables.iter().map(|v| format!("'{v}'"));
+                let edges = (builder.lagged_edges.iter())
+                    .map(|(variable, consumer)| format!("'{variable}' for '{consumer}'"));
+                let lags: Vec<String> = variables.chain(edges).collect();
+                if lags.is_empty() {
+                    "none".to_string()
+                } else {
+                    lags.join(", ")
+                }
+            };
+            return Some(format!(
+                "its lags are {}, the template's {}",
+                lags(other),
+                lags(self)
+            ));
+        }
+        if self.schema != other.schema {
+            let empty = VariableSchema::default();
+            let (ours, theirs) = (
+                self.schema.as_ref().unwrap_or(&empty),
+                other.schema.as_ref().unwrap_or(&empty),
+            );
+            let differs = |a: &VariableSchema, b: &VariableSchema| {
+                let variables = (a.variables.iter())
+                    .filter(|(name, v)| b.variables.get(*name) != Some(*v))
+                    .map(|(name, _)| name);
+                let aggregates = (a.aggregates.iter())
+                    .filter(|(name, v)| b.aggregates.get(*name) != Some(*v))
+                    .map(|(name, _)| name);
+                variables.chain(aggregates).min().cloned()
+            };
+            let name = differs(ours, theirs).or_else(|| differs(theirs, ours));
+            return Some(match name {
+                Some(name) => format!("its schema's '{name}' differs"),
+                None => "its schema differs".to_string(),
+            });
+        }
+        if self.grid_weights != other.grid_weights {
+            let grid = [GridType::FourBox, GridType::Hemispheric]
+                .into_iter()
+                .find(|grid| self.grid_weights.get(grid) != other.grid_weights.get(grid));
+            return Some(match grid {
+                Some(grid) => format!("its weights for the {grid} grid differ"),
+                None => "its grid weights differ".to_string(),
+            });
+        }
+        None
+    }
+
     /// Supply prescribed data for a variable, on any grid, replacing any earlier data for it.
     ///
     /// [`Self::build`] fails if no component reads the variable or a component produces it.

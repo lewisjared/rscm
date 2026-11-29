@@ -2,7 +2,6 @@
 
 use super::builder::ModelBuilder;
 use super::runtime::Model;
-use super::template::Patch;
 use super::types::C;
 use crate::component::{Component, ComponentState, TimeseriesType};
 use crate::errors::{RSCMError, RSCMResult};
@@ -188,16 +187,14 @@ impl Model {
             }
         }
         builder.with_prescribed_collection(branch.prescribed);
-        let mut patch = Patch::new();
         for (label, component) in branch.parameters {
-            builder.check_replacement(&label, &component)?;
+            builder.replace_component(&label, component.clone())?;
             let state = saved_state(record, &label)?;
             check_state(&label, component.as_ref(), state.as_ref(), "branch from")?;
-            patch.with_component(label, component);
         }
         let template = builder.compile()?;
         let scenario = template.prepare(builder.prescribed_variables)?;
-        template.branch(&scenario, &patch, record)
+        template.branch_compiled(&scenario, record)
     }
 
     /// Load a record's values and states into this model, which has just been instantiated.

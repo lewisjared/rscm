@@ -438,7 +438,7 @@ impl Template {
     ///
     /// Returns the warnings [`Model::restore_with_warnings`] does.
     /// Fails, naming the difference, unless the record's builder has this template's labels,
-    /// component types and definitions, time axis and prescribed layout.
+    /// component types and definitions, time axis, lags, schema, grid weights and prescribed layout.
     /// Also fails as [`Model::restore_with_warnings`] does.
     pub fn restore(&self, record: &Record) -> RSCMResult<(Model, Vec<String>)> {
         let mut warnings = record.check_readable()?;
@@ -474,6 +474,21 @@ impl Template {
         Ok((model, warnings))
     }
 
+    /// Like [`Self::branch`] with an empty patch, for a template compiled from the record's builder
+    /// with replacement components, which may change definitions where storage stays the same.
+    pub(super) fn branch_compiled(
+        &self,
+        scenario: &Scenario,
+        record: &Record,
+    ) -> RSCMResult<(Model, Vec<String>)> {
+        let mut warnings = record.check_readable()?;
+        warnings.extend_from_slice(scenario.warnings());
+        let model = self
+            .instantiate(scenario, &Patch::new())?
+            .load_record(record, Load::History)?;
+        Ok((model, warnings))
+    }
+
     /// A member with the record's components, the patch applied over them, and the record loaded.
     fn member_from(
         &self,
@@ -496,7 +511,8 @@ impl Template {
             .load_record(record, load)
     }
 
-    /// Fail, naming the first difference, unless `builder` has this template's components and time axis.
+    /// Fail, naming the first difference, unless `builder` has this template's components, time axis,
+    /// lags, schema and grid weights.
     fn check_structure(&self, builder: &ModelBuilder) -> RSCMResult<()> {
         let ours: Vec<_> = self.builder.labelled_components().collect();
         let theirs: Vec<_> = builder.labelled_components().collect();
@@ -532,7 +548,10 @@ impl Template {
         if !same_axis {
             return Err(structure_mismatch("its time axis differs".to_string()));
         }
-        Ok(())
+        match self.builder.coupling_difference(builder) {
+            Some(detail) => Err(structure_mismatch(detail)),
+            None => Ok(()),
+        }
     }
 }
 

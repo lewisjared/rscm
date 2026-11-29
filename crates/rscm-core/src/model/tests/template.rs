@@ -538,3 +538,45 @@ fn a_record_with_another_prescribed_layout_fails_restore_naming_the_variable() {
         "{err}"
     );
 }
+
+#[test]
+fn a_record_with_other_lags_fails_restore_and_branch_naming_them() {
+    let mut lagged = base();
+    lagged.with_lag_for("Stock", "Warm");
+    let template = lagged.compile().unwrap();
+    let record = member_record(&base().compile().unwrap());
+
+    let expected = "The record does not match the template: \
+                    its lags are none, the template's 'Stock' for 'Warm'";
+    let err = template.restore(&record).unwrap_err().to_string();
+    assert_eq!(err, expected);
+    let scenario = template.prepare(scenario_data("GtC / yr")).unwrap();
+    let err = template
+        .branch(&scenario, &Patch::new(), &record)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(err, expected);
+}
+
+#[test]
+fn a_record_with_another_schema_or_grid_weights_fails_restore_naming_it() {
+    let template = base().compile().unwrap();
+
+    let mut schema = base();
+    schema.with_schema(crate::schema::VariableSchema::new().variable("Stock", "GtC"));
+    let record = member_record(&schema.compile().unwrap());
+    let err = template.restore(&record).unwrap_err().to_string();
+    assert!(err.ends_with("its schema's 'Stock' differs"), "{err}");
+
+    let mut weighted = base();
+    weighted.with_grid_weights(
+        crate::component::GridType::FourBox,
+        vec![0.4, 0.3, 0.2, 0.1],
+    );
+    let record = member_record(&weighted.compile().unwrap());
+    let err = template.restore(&record).unwrap_err().to_string();
+    assert!(
+        err.ends_with("its weights for the four_box grid differ"),
+        "{err}"
+    );
+}
