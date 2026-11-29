@@ -26,6 +26,8 @@ mod output_staging;
 #[cfg(test)]
 mod parallel;
 #[cfg(test)]
+mod parameters;
+#[cfg(test)]
 mod read_side_integration;
 #[cfg(test)]
 mod record;

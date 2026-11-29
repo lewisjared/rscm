@@ -16,6 +16,7 @@ mod coupling;
 #[cfg(test)]
 mod null_component;
 mod parallel;
+mod parameters;
 mod plan;
 mod record;
 mod runtime;
@@ -34,6 +35,7 @@ pub(crate) use builder::RegionValues;
 pub use builder::{check_grid_weights, ModelBuilder, PrescribedInput};
 pub use coupling::{ComponentCoupling, Coupling, CouplingEdge};
 pub use parallel::{build_and_run, build_models, run_each, run_models, Pool};
+pub use parameters::{Parameter, ParameterKind, ParameterSpace, ParameterTarget};
 pub use plan::{
     resolve_standalone, Conversion, GridConversion, Read, Step, StepPlan, UnitConversion, Write,
 };
