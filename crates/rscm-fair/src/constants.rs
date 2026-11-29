@@ -53,3 +53,51 @@ pub(crate) fn driver_definitions<'a>(
 pub(crate) fn get(input_state: &InputState, name: &str) -> FloatValue {
     input_state.get_scalar_window(name).get()
 }
+
+/// The first value of each variable of a model of `component` alone,
+/// on constant `inputs` of name, unit and value and with `initial` values configured.
+#[cfg(test)]
+pub(crate) fn first_values(
+    component: impl rscm_core::component::Component + 'static,
+    inputs: &[(&str, String, FloatValue)],
+    initial: &[(String, FloatValue)],
+) -> impl Fn(&str) -> FloatValue {
+    use rscm_core::interpolate::strategies::{InterpolationStrategy, PreviousStrategy};
+    use rscm_core::model::{ModelBuilder, Patch};
+    use rscm_core::spatial::ScalarGrid;
+    use rscm_core::timeseries::{TimeAxis, Timeseries};
+    use rscm_core::timeseries_collection::TimeseriesCollection;
+    use std::sync::Arc;
+
+    let axis = Arc::new(TimeAxis::from_values(ndarray::array![2000.0, 2001.0]));
+    let mut collection = TimeseriesCollection::new();
+    for (name, unit, value) in inputs {
+        collection.add_timeseries(
+            name.to_string(),
+            Timeseries::new(
+                ndarray::Array2::from_elem((2, 1), *value),
+                axis.clone(),
+                ScalarGrid,
+                unit.clone(),
+                InterpolationStrategy::from(PreviousStrategy::new(true)),
+            ),
+        );
+    }
+    let mut builder = ModelBuilder::new();
+    builder
+        .with_time_axis(axis)
+        .with_component_as("component", Arc::new(component))
+        .with_prescribed_collection(collection.clone())
+        .with_initial_values(initial.iter().cloned().collect());
+    let template = builder.compile().unwrap();
+    let scenario = template.prepare(collection).unwrap();
+    let model = template.instantiate(&scenario, &Patch::new()).unwrap();
+    move |name: &str| {
+        model
+            .timeseries()
+            .get_data(name)
+            .and_then(|data| data.as_scalar())
+            .and_then(|ts| ts.at_scalar(0))
+            .unwrap()
+    }
+}

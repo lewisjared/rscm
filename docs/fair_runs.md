@@ -95,6 +95,9 @@ fair-calibrate scales prescribed forcing by its `forcing_scale` outside FaIR.
 The forcing in these files is already scaled.
 Pass `scale_prescribed_forcing=True` to `setup_model` to apply the scale to unscaled forcing,
 such as fair-calibrate's own input files.
+The inputs stay unscaled.
+`ForcingAggregation` multiplies each prescribed agent's input by the agent's `scale`,
+so members that differ only in `forcing_scale` share one scenario.
 
 ## Ensembles
 
@@ -161,8 +164,10 @@ such as the species parameters and inputs that switch when a gas becomes concent
 `components(config, energy_balance=False)` returns the components by label and leaves out `EnergyBalance`,
 so another component can write `Surface Air Temperature Change` from `Effective Radiative Forcing`.
 The regression tests couple FaIR's gas cycle and forcing with MAGICC's `ClimateUDEB` this way.
-`initial_values` takes the same flag,
-and `with_lags(builder, config)` adds FaIR's feedback lags to a `ModelBuilder` of these components.
+`initial_values` takes the same flag.
+It leaves out the first total and prescribed forcing,
+which `ForcingAggregation` and `EnergyBalance` set in their initialise hooks.
+`with_lags(builder, config)` adds FaIR's feedback lags to a `ModelBuilder` of these components.
 Add each with `builder.with_component_as(label, component)`,
 because the linear forcings share a type and the lags name the labels.
 
@@ -183,7 +188,7 @@ They reject:
 - Fewer than two ocean layers, non-positive heat capacities or mismatched layer lengths.
 - NaN or infinite climate parameters, and species parameters that a calculation reads,
   such as the CH4 lifetime sensitivity of each precursor
-  or the `forcing_scale` of prescribed forcing when `scale_prescribed_forcing` applies it.
+  or the `forcing_scale` of prescribed forcing when `scale_prescribed_forcing` sets it as the agent's `scale`.
   Terms a calculation skips, such as a zero coefficient, are not checked.
 - Species a calculation needs but the configuration lacks (`missing`):
   calculated CO2 without CO2 FFI and CO2 AFOLU in emissions mode,
