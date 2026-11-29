@@ -664,3 +664,57 @@ fn a_solved_component_reading_a_later_hooks_value_fails() {
     let model = builder.build().unwrap();
     assert_eq!(first(&model, "W"), 24.0);
 }
+
+/// Writes how many times this instance has solved to `Y`, so each member needs its own copy.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Counter {
+    #[serde(skip)]
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[typetag::serde]
+impl Component for Counter {
+    fn definitions(&self) -> Vec<VariableDefinition> {
+        vec![
+            VariableDefinition::scalar_input("X", "Mt"),
+            VariableDefinition::scalar_output("Y", "Mt"),
+        ]
+    }
+
+    fn solve(&self, _: Time, _: Time, _: &InputState) -> RSCMResult<OutputState> {
+        let calls = self
+            .calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        Ok(HashMap::from([(
+            "Y".into(),
+            StateValue::Scalar(calls as FloatValue),
+        )]))
+    }
+
+    fn member_instance(&self) -> RSCMResult<Option<Arc<dyn Component>>> {
+        let calls = self.calls.load(std::sync::atomic::Ordering::Relaxed);
+        Ok(Some(Arc::new(Counter {
+            calls: calls.into(),
+        })))
+    }
+}
+
+#[test]
+fn solving_the_first_step_leaves_the_members_components_alone() {
+    let first_step = |hook| {
+        let mut builder = ModelBuilder::new();
+        builder
+            .with_time_axis(Arc::new(TimeAxis::from_values(Array::range(
+                2000.0, 2005.0, 1.0,
+            ))))
+            .with_component_as("A", Arc::new(Counter::default()))
+            .with_component_as("C", link(&["Y"], "W", 10.0, hook))
+            .with_initial_values(HashMap::from([("X".to_string(), 0.0)]));
+        let mut model = instantiate(&builder, &Patch::new()).unwrap();
+        model.step();
+        series(&model, "Y")[1]
+    };
+    assert_eq!(first_step(LinkHook::FirstStep), 1.0);
+    assert_eq!(first_step(LinkHook::None), 1.0);
+}

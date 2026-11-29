@@ -17,7 +17,7 @@ use crate::timeseries_collection::{TimeseriesCollection, TimeseriesData};
 
 use super::plan::{GridConversion, Step, StepPlan, UnitConversion};
 use super::runtime::{solve_component, step_component, StepBuffers};
-use super::types::CGraph;
+use super::types::{CGraph, C};
 
 /// The initial values one component's hook reads and writes, at the first time bound.
 ///
@@ -58,7 +58,8 @@ impl InitialValues<'_> {
         }
         let mut collection = self.collection.clone();
         for step in &solved[..self.position] {
-            let component = self.graph[step.node].as_ref();
+            let instance = self.instance(step)?;
+            let component = instance.as_ref();
             let mut state = component.create_initial_state();
             let mut buffers = StepBuffers::new(step);
             step_component(
@@ -71,7 +72,8 @@ impl InitialValues<'_> {
                 0,
             )?;
         }
-        let component = self.graph[self.step.node].as_ref();
+        let instance = self.instance(self.step)?;
+        let component = instance.as_ref();
         let mut state = component.create_initial_state();
         let mut buffers = StepBuffers::new(self.step);
         solve_component(
@@ -193,6 +195,15 @@ impl InitialValues<'_> {
         let stored: Vec<FloatValue> = values.into_iter().map(|v| v / factor).collect();
         set_first(self.collection.data_mut(slot), &stored);
         Ok(())
+    }
+
+    /// A copy of `step`'s component to solve, so the member's own instance is not advanced.
+    fn instance(&self, step: &Step) -> RSCMResult<C> {
+        let component = &self.graph[step.node];
+        let copy = component.member_instance().map_err(|e| {
+            RSCMError::Error(format!("Could not copy component {}: {e}", step.label))
+        })?;
+        Ok(copy.unwrap_or_else(|| component.clone()))
     }
 
     /// Fail if `reader` reads `name` at `slot` before a later hook sets it and nothing configures it.
