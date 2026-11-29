@@ -318,6 +318,32 @@ The state is saved in the model's record, so a model restored from `Model::check
 `solve` is only used when the component is solved on its own, so it starts from a fresh state.
 See `OceanCarbon` in `crates/rscm-magicc/src/carbon/ocean.rs` for a full example.
 
+## Setting Initial Values
+
+A component whose initial values follow from its parameters can set them itself.
+List the variables in `initialised_variables` and set them in `initialise`,
+which runs whenever a model is built or a template member is instantiated:
+
+```rust
+fn initialised_variables(&self) -> Vec<String> {
+    vec!["Atmospheric Burden|CH4|Natural".into()]
+}
+
+fn initialise(&self, values: &mut InitialValues) -> RSCMResult<()> {
+    if let Some(concentration) = values.get("Atmospheric Concentrations|CH4")? {
+        values.set("Atmospheric Burden|CH4|Natural", self.burden(concentration))?;
+    }
+    Ok(())
+}
+```
+
+- A listed state needs no configured initial value.
+- A configured or prescribed value wins over the hook, which then reads the configured value back.
+- Hooks run in step plan order, and reading a value a later hook sets is an error.
+
+See `CH4Oxidation` in `crates/rscm-magicc/src/chemistry/ch4_oxidation.rs`
+and [ADR 0003](../adr/0003-initialise-hooks.md) for the rules.
+
 ## Writing Outputs Directly
 
 `solve` returns an `OutputState`, a map keyed by `String` that is built every step.

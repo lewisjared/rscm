@@ -20,7 +20,12 @@ use rscm_core::component::{
     VariableRole,
 };
 use rscm_core::errors::RSCMResult;
-use rscm_core::names::EMISSIONS_CH4_PERMAFROST;
+use rscm_core::model::InitialValues;
+use rscm_core::names::{
+    ATMOSPHERIC_BURDEN_CH4_BIOSPHERE, ATMOSPHERIC_BURDEN_CH4_FOSSIL,
+    ATMOSPHERIC_BURDEN_CH4_NATURAL, ATMOSPHERIC_BURDEN_CH4_PERMAFROST,
+    ATMOSPHERIC_CONCENTRATIONS_CH4, EMISSIONS_CH4_PERMAFROST,
+};
 use rscm_core::state::{ScalarWindow, StateValue};
 use rscm_core::timeseries::{FloatValue, Time};
 use rscm_core::ComponentIO;
@@ -140,6 +145,35 @@ impl Component for CH4Oxidation {
         definitions
     }
 
+    fn initialised_variables(&self) -> Vec<String> {
+        [
+            ATMOSPHERIC_BURDEN_CH4_FOSSIL,
+            ATMOSPHERIC_BURDEN_CH4_BIOSPHERE,
+            ATMOSPHERIC_BURDEN_CH4_PERMAFROST,
+            ATMOSPHERIC_BURDEN_CH4_NATURAL,
+        ]
+        .map(String::from)
+        .to_vec()
+    }
+
+    /// All CH4 is natural, less any configured fossil, biosphere or permafrost burden.
+    fn initialise(&self, values: &mut InitialValues) -> RSCMResult<()> {
+        let Some(concentration) = values.get(ATMOSPHERIC_CONCENTRATIONS_CH4)? else {
+            return Ok(());
+        };
+        let mut others = 0.0;
+        for name in [
+            ATMOSPHERIC_BURDEN_CH4_FOSSIL,
+            ATMOSPHERIC_BURDEN_CH4_BIOSPHERE,
+            ATMOSPHERIC_BURDEN_CH4_PERMAFROST,
+        ] {
+            values.set(name, 0.0)?;
+            others += values.get(name)?.unwrap_or(0.0);
+        }
+        let natural = self.parameters.initial_natural_burden(concentration) - others;
+        values.set(ATMOSPHERIC_BURDEN_CH4_NATURAL, natural)
+    }
+
     fn solve_into(
         &self,
         t_current: Time,
@@ -186,6 +220,8 @@ impl Component for CH4Oxidation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parameters::CH4OxidationParameters;
+    use rscm_core::model::{ModelBuilder, Patch};
 
     const CONV: FloatValue = 2.824 * 0.973;
 
@@ -309,5 +345,102 @@ mod tests {
         assert_eq!(get("Emissions|CO2|CH4 Oxidation"), co2);
         assert_eq!(get("Atmospheric Burden|CH4|Fossil"), next.fossil);
         assert_eq!(get("Atmospheric Burden|CH4|Natural"), next.natural);
+    }
+
+    fn prescribed() -> rscm_core::timeseries_collection::TimeseriesCollection {
+        use rscm_core::interpolate::strategies::{InterpolationStrategy, PreviousStrategy};
+        use rscm_core::spatial::ScalarGrid;
+        use rscm_core::timeseries::Timeseries;
+
+        let mut data = rscm_core::timeseries_collection::TimeseriesCollection::new();
+        for (name, unit, value) in [
+            (ATMOSPHERIC_CONCENTRATIONS_CH4, "ppb", 700.0),
+            ("Lifetime|CH4|OH", "yr", 9.0),
+            ("Emissions|CH4|Fossil", "Mt CH4/yr", 80.0),
+            ("Emissions|CH4|Biosphere", "Mt CH4/yr", 160.0),
+        ] {
+            let series = Timeseries::new(
+                ndarray::Array2::from_elem((3, 1), value),
+                time_axis(),
+                ScalarGrid,
+                unit.to_string(),
+                InterpolationStrategy::from(PreviousStrategy::new(true)),
+            );
+            data.add_timeseries(name.to_string(), series);
+        }
+        data
+    }
+
+    fn time_axis() -> std::sync::Arc<rscm_core::timeseries::TimeAxis> {
+        std::sync::Arc::new(rscm_core::timeseries::TimeAxis::from_values(
+            ndarray::array![2000.0, 2001.0, 2002.0],
+        ))
+    }
+
+    /// The initial burdens of CH4Oxidation alone at 700 ppb, with `patch` applied.
+    fn initial_pools(initial: &[(&str, FloatValue)], patch: &Patch) -> CH4Pools {
+        let mut builder = ModelBuilder::new();
+        builder
+            .with_time_axis(time_axis())
+            .with_component_as("CH4Oxidation", std::sync::Arc::new(CH4Oxidation::new()))
+            .with_prescribed_collection(prescribed())
+            .with_initial_values(initial.iter().map(|(n, v)| (n.to_string(), *v)).collect());
+        let template = builder.compile().unwrap();
+        let scenario = template.prepare(prescribed()).unwrap();
+        let model = template.instantiate(&scenario, patch).unwrap();
+        let first = |name: &str| {
+            model
+                .timeseries()
+                .get_data(name)
+                .and_then(|data| data.as_scalar())
+                .and_then(|ts| ts.at_scalar(0))
+                .unwrap()
+        };
+        CH4Pools {
+            fossil: first(ATMOSPHERIC_BURDEN_CH4_FOSSIL),
+            biosphere: first(ATMOSPHERIC_BURDEN_CH4_BIOSPHERE),
+            natural: first(ATMOSPHERIC_BURDEN_CH4_NATURAL),
+            permafrost: first(ATMOSPHERIC_BURDEN_CH4_PERMAFROST),
+        }
+    }
+
+    #[test]
+    fn test_initial_burdens_are_natural() {
+        let natural = CH4OxidationParameters::default().initial_natural_burden(700.0);
+        assert_eq!(initial_pools(&[], &Patch::new()), pools(0.0, 0.0, natural));
+    }
+
+    #[test]
+    fn test_patched_parameter_changes_initial_burdens() {
+        let default = CH4OxidationParameters::default();
+        let doubled = CH4Oxidation::from_parameters(CH4OxidationParameters {
+            tg_per_ppb: 2.0 * default.tg_per_ppb,
+            ..default.clone()
+        });
+        let mut patch = Patch::new();
+        patch.with_component("CH4Oxidation", std::sync::Arc::new(doubled));
+        assert_eq!(
+            initial_pools(&[], &patch).natural,
+            2.0 * initial_pools(&[], &Patch::new()).natural
+        );
+    }
+
+    #[test]
+    fn test_configured_burdens_come_out_of_the_natural_burden() {
+        let natural = initial_pools(&[], &Patch::new()).natural;
+        let configured = initial_pools(
+            &[
+                (ATMOSPHERIC_BURDEN_CH4_FOSSIL, 100.0),
+                (ATMOSPHERIC_BURDEN_CH4_BIOSPHERE, 50.0),
+            ],
+            &Patch::new(),
+        );
+        assert_eq!(
+            configured,
+            CH4Pools {
+                permafrost: 0.0,
+                ..pools(100.0, 50.0, natural - 150.0)
+            }
+        );
     }
 }

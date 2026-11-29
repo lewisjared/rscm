@@ -142,6 +142,7 @@ impl Model {
     ///
     /// Fails, leaving the model unchanged, as [`Template::instantiate`] does,
     /// including for a scenario prepared by another template than this model's.
+    /// A failing initialise hook instead leaves the model at its first step with the hooks partly run.
     pub fn reset(&mut self, scenario: &Scenario, patch: &Patch) -> RSCMResult<()> {
         self.builder =
             self.template

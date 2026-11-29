@@ -1,0 +1,285 @@
+//! Initialise hooks: components setting their own initial values when a member is instantiated.
+
+use crate::component::{Component, InputState, OutputState, VariableDefinition};
+use crate::errors::{RSCMError, RSCMResult};
+use crate::model::{InitialValues, Model, ModelBuilder, Patch};
+use crate::state::StateValue;
+use crate::timeseries::{FloatValue, Time, TimeAxis};
+use crate::timeseries_collection::TimeseriesCollection;
+use numpy::ndarray::Array;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// Holds `Pool` at `factor` times the level, less `Spare`, from the first time bound.
+/// Without a factor its hook does nothing.
+#[derive(Debug, Serialize, Deserialize)]
+struct Seed {
+    factor: Option<FloatValue>,
+    level_unit: String,
+}
+
+#[typetag::serde]
+impl Component for Seed {
+    fn definitions(&self) -> Vec<VariableDefinition> {
+        vec![
+            VariableDefinition::scalar_input("Level", &self.level_unit),
+            VariableDefinition::scalar_state("Pool", "Mt"),
+            VariableDefinition::scalar_state("Spare", "Mt"),
+        ]
+    }
+
+    fn initialised_variables(&self) -> Vec<String> {
+        vec!["Pool".into(), "Spare".into()]
+    }
+
+    fn initialise(&self, values: &mut InitialValues) -> RSCMResult<()> {
+        let Some(factor) = self.factor else {
+            return Ok(());
+        };
+        let level = values.get("Level")?.expect("level is configured");
+        values.set("Spare", 0.0)?;
+        let spare = values.get("Spare")?.unwrap();
+        values.set("Pool", factor * level - spare)
+    }
+
+    fn solve(&self, _: Time, _: Time, input_state: &InputState) -> RSCMResult<OutputState> {
+        Ok(["Pool", "Spare"]
+            .map(|name| {
+                let value = input_state.get_scalar_window(name).get();
+                (name.to_string(), StateValue::Scalar(value))
+            })
+            .into())
+    }
+}
+
+/// Raises `Level` by one each step, reading `Pool` so it runs after [`Seed`].
+#[derive(Debug, Serialize, Deserialize)]
+struct Grow {
+    lists: bool,
+    sets: Option<FloatValue>,
+}
+
+#[typetag::serde]
+impl Component for Grow {
+    fn definitions(&self) -> Vec<VariableDefinition> {
+        vec![
+            VariableDefinition::scalar_input("Pool", "Mt"),
+            VariableDefinition::scalar_state("Level", "ppb"),
+        ]
+    }
+
+    fn initialised_variables(&self) -> Vec<String> {
+        if self.lists {
+            vec!["Level".into()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn initialise(&self, values: &mut InitialValues) -> RSCMResult<()> {
+        match self.sets {
+            Some(level) => values.set("Level", level),
+            None => Ok(()),
+        }
+    }
+
+    fn solve(&self, _: Time, _: Time, input_state: &InputState) -> RSCMResult<OutputState> {
+        let level = input_state.get_scalar_window("Level").get() + 1.0;
+        Ok(HashMap::from([("Level".into(), StateValue::Scalar(level))]))
+    }
+}
+
+fn seed(factor: FloatValue) -> Arc<Seed> {
+    Arc::new(Seed {
+        factor: Some(factor),
+        level_unit: "ppb".into(),
+    })
+}
+
+fn builder(seed: Arc<Seed>, grow: Grow, initial: &[(&str, FloatValue)]) -> ModelBuilder {
+    let mut builder = ModelBuilder::new();
+    builder
+        .with_time_axis(Arc::new(TimeAxis::from_values(Array::range(
+            2000.0, 2005.0, 1.0,
+        ))))
+        .with_component_as("Seed", seed)
+        .with_component_as("Grow", Arc::new(grow))
+        .with_lag("Level")
+        .with_initial_values(
+            initial
+                .iter()
+                .map(|(name, value)| (name.to_string(), *value))
+                .collect(),
+        );
+    builder
+}
+
+fn no_hook() -> Grow {
+    Grow {
+        lists: false,
+        sets: None,
+    }
+}
+
+fn first(model: &Model, name: &str) -> FloatValue {
+    model
+        .timeseries()
+        .get_data(name)
+        .and_then(|data| data.as_scalar())
+        .and_then(|ts| ts.at_scalar(0))
+        .unwrap()
+}
+
+fn instantiate(builder: &ModelBuilder, patch: &Patch) -> RSCMResult<Model> {
+    let template = builder.compile()?;
+    let scenario = template.prepare(TimeseriesCollection::new())?;
+    template.instantiate(&scenario, patch)
+}
+
+#[test]
+fn hook_sets_states_from_other_initial_values() {
+    let model = builder(seed(2.0), no_hook(), &[("Level", 3.0)])
+        .build()
+        .unwrap();
+    assert_eq!(first(&model, "Pool"), 6.0);
+    assert_eq!(first(&model, "Spare"), 0.0);
+}
+
+#[test]
+fn hook_follows_a_patched_component_and_initial_value() {
+    let builder = builder(seed(2.0), no_hook(), &[("Level", 3.0)]);
+    let mut patch = Patch::new();
+    patch
+        .with_component("Seed", seed(5.0))
+        .with_initial_value("Level", 4.0);
+    let model = instantiate(&builder, &patch).unwrap();
+    assert_eq!(first(&model, "Pool"), 20.0);
+}
+
+#[test]
+fn configured_values_win_over_the_hook() {
+    let spare = builder(seed(2.0), no_hook(), &[("Level", 3.0), ("Spare", 1.0)]);
+    let model = spare.build().unwrap();
+    assert_eq!(first(&model, "Spare"), 1.0);
+    assert_eq!(first(&model, "Pool"), 5.0);
+
+    let mut patch = Patch::new();
+    patch.with_initial_value("Pool", 7.0);
+    let model = instantiate(&spare, &patch).unwrap();
+    assert_eq!(first(&model, "Pool"), 7.0);
+}
+
+#[test]
+fn hook_reads_in_the_declared_unit() {
+    let seed = Arc::new(Seed {
+        factor: Some(2.0),
+        level_unit: "ppm".into(),
+    });
+    let model = builder(seed, no_hook(), &[("Level", 3000.0)])
+        .build()
+        .unwrap();
+    assert!((first(&model, "Pool") - 6.0).abs() < 1e-12);
+}
+
+#[test]
+fn reading_a_value_a_later_hook_sets_fails() {
+    let grow = Grow {
+        lists: true,
+        sets: Some(3.0),
+    };
+    let err = builder(seed(2.0), grow, &[]).build().unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("Seed reads 'Level' before Grow initialises it"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_configured_value_may_be_read_before_its_hook() {
+    let grow = Grow {
+        lists: true,
+        sets: Some(10.0),
+    };
+    let model = builder(seed(2.0), grow, &[("Level", 3.0)]).build().unwrap();
+    assert_eq!(first(&model, "Level"), 3.0);
+    assert_eq!(first(&model, "Pool"), 6.0);
+}
+
+#[test]
+fn a_listed_state_the_hook_leaves_unset_fails() {
+    let idle = Arc::new(Seed {
+        factor: None,
+        level_unit: "ppb".into(),
+    });
+    let err = builder(idle, no_hook(), &[("Level", 3.0)])
+        .build()
+        .unwrap_err();
+    assert!(
+        matches!(&err, RSCMError::MissingInitialValue { variable, component }
+            if variable == "Pool" && component == "Seed"),
+        "{err}"
+    );
+}
+
+#[test]
+fn setting_an_unlisted_variable_fails() {
+    let grow = Grow {
+        lists: false,
+        sets: Some(3.0),
+    };
+    let err = builder(seed(2.0), grow, &[("Level", 3.0)])
+        .build()
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("Grow sets 'Level', which it does not list"),
+        "{err}"
+    );
+}
+
+#[test]
+fn reset_runs_the_hooks_for_the_new_patch() {
+    let template = builder(seed(2.0), no_hook(), &[("Level", 3.0)])
+        .compile()
+        .unwrap();
+    let scenario = template.prepare(TimeseriesCollection::new()).unwrap();
+    let mut model = template.instantiate(&scenario, &Patch::new()).unwrap();
+    model.run();
+
+    let mut patch = Patch::new();
+    patch
+        .with_component("Seed", seed(5.0))
+        .with_initial_value("Level", 4.0);
+    model.reset(&scenario, &patch).unwrap();
+    assert_eq!(first(&model, "Pool"), 20.0);
+
+    model.reset(&scenario, &Patch::new()).unwrap();
+    assert_eq!(first(&model, "Pool"), 6.0);
+}
+
+#[test]
+fn restored_and_branched_models_keep_the_records_first_values() {
+    let template = builder(seed(2.0), no_hook(), &[("Level", 3.0)])
+        .compile()
+        .unwrap();
+    let scenario = template.prepare(TimeseriesCollection::new()).unwrap();
+    let mut model = template.instantiate(&scenario, &Patch::new()).unwrap();
+    model.step();
+    let mut record = model.checkpoint().unwrap();
+    record
+        .values
+        .get_data_mut("Pool")
+        .and_then(|data| data.as_scalar_mut())
+        .unwrap()
+        .set(0, crate::spatial::ScalarRegion::Global, 99.0);
+
+    let (restored, _) = template.restore(&record).unwrap();
+    assert_eq!(first(&restored, "Pool"), 99.0);
+
+    let mut patch = Patch::new();
+    patch.with_component("Seed", seed(7.0));
+    let (branched, _) = template.branch(&scenario, &patch, &record).unwrap();
+    assert_eq!(first(&branched, "Pool"), 99.0);
+}

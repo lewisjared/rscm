@@ -1,4 +1,5 @@
 use crate::errors::{RSCMError, RSCMResult};
+use crate::model::InitialValues;
 pub use crate::state::{
     FourBoxSlice, GridTimeseriesWindow, HemisphericSlice, HemisphericWindow, InputState,
     OutputBuffer, OutputState, OutputWriter, ScalarWindow, TimeseriesWindow, VariableSource,
@@ -513,6 +514,22 @@ pub trait Component: Debug + Send + Sync {
     /// Override for components that need internal state.
     fn create_initial_state(&self) -> Box<dyn ComponentState> {
         Box::new(())
+    }
+
+    /// The states and outputs [`Self::initialise`] may set.
+    ///
+    /// A listed state needs no configured initial value.
+    fn initialised_variables(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Set initial values when a member is instantiated or reset, after the patch and prescribed data.
+    ///
+    /// Hooks run in step plan order, and a configured value wins over a hook's write.
+    /// See `docs/adr/0003-initialise-hooks.md`.
+    fn initialise(&self, values: &mut InitialValues) -> RSCMResult<()> {
+        let _ = values;
+        Ok(())
     }
 
     /// Fail unless `state` fits this component's parameters, such as one entry per species in order.

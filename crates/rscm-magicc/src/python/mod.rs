@@ -4,9 +4,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use pyo3::{pymodule, Bound, PyResult};
 use rscm_core::names::{
-    ATMOSPHERIC_BURDEN_CH4_BIOSPHERE, ATMOSPHERIC_BURDEN_CH4_FOSSIL,
-    ATMOSPHERIC_BURDEN_CH4_NATURAL, ATMOSPHERIC_BURDEN_CH4_PERMAFROST, HEAT_UPTAKE,
-    OCEAN_HEAT_CONTENT, SEA_LEVEL_RISE_THERMAL_EXPANSION, SEA_SURFACE_TEMPERATURE,
+    HEAT_UPTAKE, OCEAN_HEAT_CONTENT, SEA_LEVEL_RISE_THERMAL_EXPANSION, SEA_SURFACE_TEMPERATURE,
     SURFACE_AIR_TEMPERATURE_CHANGE,
 };
 
@@ -156,21 +154,6 @@ impl CH4ChemistryBuilder {
 }
 create_component_builder!(CH4OxidationBuilder, CH4Oxidation, CH4OxidationParameters);
 
-#[pymethods]
-impl CH4OxidationBuilder {
-    /// Initial CH4 burdens by source at `ch4_concentration` ppb, all of it natural.
-    pub fn initial_values(&self, ch4_concentration: f64) -> std::collections::HashMap<String, f64> {
-        std::collections::HashMap::from([
-            (ATMOSPHERIC_BURDEN_CH4_FOSSIL.into(), 0.0),
-            (ATMOSPHERIC_BURDEN_CH4_BIOSPHERE.into(), 0.0),
-            (
-                ATMOSPHERIC_BURDEN_CH4_NATURAL.into(),
-                self.parameters.initial_natural_burden(ch4_concentration),
-            ),
-            (ATMOSPHERIC_BURDEN_CH4_PERMAFROST.into(), 0.0),
-        ])
-    }
-}
 create_component_builder!(N2OChemistryBuilder, N2OChemistry, N2OChemistryParameters);
 
 #[pymethods]

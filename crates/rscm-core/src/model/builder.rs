@@ -466,6 +466,10 @@ impl ModelBuilder {
         Ok(copy)
     }
 
+    pub(super) fn has_initial_value(&self, name: &str) -> bool {
+        self.initial_values.contains_key(name)
+    }
+
     /// Replace the component labelled `label` with another of the same type, returning its index.
     pub(crate) fn replace_component(&mut self, label: &str, component: C) -> RSCMResult<usize> {
         let index = self.check_replacement(label, &component)?;
@@ -975,8 +979,16 @@ impl ModelBuilder {
         self.check_no_lagged_average(&variable_sources, &timeseries_types)?;
 
         // Validate that all state variables have initial values
+        let initialised: HashSet<String> = self
+            .components
+            .iter()
+            .flat_map(|component| component.initialised_variables())
+            .collect();
         for (name, def) in &definitions {
-            if def.role == VariableRole::State && !self.initial_values.contains_key(name) {
+            if def.role == VariableRole::State
+                && !self.initial_values.contains_key(name)
+                && !initialised.contains(name)
+            {
                 let component = variable_owners
                     .get(name)
                     .cloned()
