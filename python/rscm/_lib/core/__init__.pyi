@@ -1373,8 +1373,9 @@ class ParameterSpace:
 @final
 class EnsembleOutput:
     """
-    The named outputs of every member of an ensemble, made by [run_ensemble][].
+    The named outputs of every member of an ensemble.
 
+    [run_ensemble][rscm.core.run_ensemble] makes it.
     A grid output holds its global mean.
     """
 

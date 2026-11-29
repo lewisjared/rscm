@@ -26,8 +26,8 @@ climate models.
   makes one member's [Patch][] from values by name,
   and [ParameterSpace.patches][rscm.core.ParameterSpace.patches]
   makes one per row of a table.
-- [run_ensemble][] runs every scenario and patch of a template in parallel
-  into an [EnsembleOutput][] of the named outputs.
+- [run_ensemble][rscm.core.run_ensemble] runs every scenario and patch of a template
+  in parallel into an [EnsembleOutput][] of the named outputs.
 - [ThreadPool][] keeps one set of threads for many of those calls.
 
 **Time series**
