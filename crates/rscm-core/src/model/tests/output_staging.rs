@@ -102,7 +102,7 @@ fn model_with_write_transform(
         }))
         .build()
         .unwrap();
-    model.step_plan.steps[0].writes[1].grid = Some(GridConversion {
+    Arc::make_mut(&mut model.step_plan).steps[0].writes[1].grid = Some(GridConversion {
         from: source,
         to: target,
     });

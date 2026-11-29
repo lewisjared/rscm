@@ -27,6 +27,7 @@ use crate::spatial::{FourBoxGrid, HemisphericGrid, SpatialGrid};
 use crate::state::{FourBoxSlice, HemisphericSlice};
 use crate::timeseries::{FloatValue, GridTimeseries, Timeseries};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// Container for timeseries data on different grids.
 ///
@@ -359,17 +360,19 @@ pub struct TimeseriesItem {
 ///     // Use the timeseries...
 /// }
 /// ```
+///
+/// A clone shares each item with the original until either writes to it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TimeseriesCollection {
     /// Internal storage for timeseries items, kept sorted by name for stable serialisation
     #[serde(deserialize_with = "sorted_items")]
-    timeseries: Vec<TimeseriesItem>,
+    timeseries: Vec<Arc<TimeseriesItem>>,
 }
 
 fn sorted_items<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<Vec<TimeseriesItem>, D::Error> {
-    let mut items = Vec::<TimeseriesItem>::deserialize(deserializer)?;
+) -> Result<Vec<Arc<TimeseriesItem>>, D::Error> {
+    let mut items = Vec::<Arc<TimeseriesItem>>::deserialize(deserializer)?;
     items.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     Ok(items)
 }
@@ -433,10 +436,17 @@ impl TimeseriesCollection {
 
     /// Add a timeseries on any grid, replacing any existing timeseries with the same name.
     pub fn set_data(&mut self, name: String, data: impl Into<TimeseriesData>) {
-        let data = data.into();
-        match self.get_by_name_mut(&name) {
-            Some(item) => item.data = data,
-            None => self.insert(TimeseriesItem { data, name }),
+        self.set_item(Arc::new(TimeseriesItem {
+            data: data.into(),
+            name,
+        }));
+    }
+
+    /// Add a shared item, replacing any existing item with the same name.
+    pub(crate) fn set_item(&mut self, item: Arc<TimeseriesItem>) {
+        match self.position(&item.name) {
+            Some(index) => self.timeseries[index] = item,
+            None => self.insert(item),
         }
     }
 
@@ -445,21 +455,27 @@ impl TimeseriesCollection {
     /// Returns the full [`TimeseriesItem`] including metadata. Use [`get_data`](Self::get_data)
     /// if you only need the timeseries data.
     pub fn get_by_name(&self, name: &str) -> Option<&TimeseriesItem> {
-        self.position(name).map(|index| &self.timeseries[index])
+        self.position(name).map(|index| &*self.timeseries[index])
     }
 
     /// Get a mutable reference to a timeseries item by variable name.
     pub fn get_by_name_mut(&mut self, name: &str) -> Option<&mut TimeseriesItem> {
-        self.position(name).map(|index| &mut self.timeseries[index])
+        self.position(name)
+            .map(|index| Arc::make_mut(&mut self.timeseries[index]))
     }
 
     /// Items by the indices `position` returns, valid until the next insertion.
-    pub(crate) fn items(&self) -> &[TimeseriesItem] {
+    pub(crate) fn items(&self) -> &[Arc<TimeseriesItem>] {
         &self.timeseries
     }
 
+    /// Items to replace by index, each only with an item of the same name.
+    pub(crate) fn items_mut(&mut self) -> &mut [Arc<TimeseriesItem>] {
+        &mut self.timeseries
+    }
+
     pub(crate) fn data_mut(&mut self, index: usize) -> &mut TimeseriesData {
-        &mut self.timeseries[index].data
+        &mut Arc::make_mut(&mut self.timeseries[index]).data
     }
 
     /// Index of a name, scanning on a miss in case an item was renamed out of order.
@@ -502,7 +518,12 @@ impl TimeseriesCollection {
     ///
     /// Items are returned in sorted order by name for deterministic iteration.
     pub fn iter(&self) -> impl Iterator<Item = &TimeseriesItem> {
-        self.timeseries.iter()
+        self.timeseries.iter().map(|item| &**item)
+    }
+
+    /// The items, still shared with any clone of this collection.
+    pub(crate) fn into_items(self) -> Vec<Arc<TimeseriesItem>> {
+        self.timeseries
     }
 
     /// Add all items from another collection into this collection
@@ -516,7 +537,8 @@ impl TimeseriesCollection {
     }
 
     /// Insert at the item's sorted position, panicking on a duplicate name.
-    fn insert(&mut self, item: TimeseriesItem) {
+    fn insert(&mut self, item: impl Into<Arc<TimeseriesItem>>) {
+        let item = item.into();
         match self
             .timeseries
             .binary_search_by(|x| x.name.as_str().cmp(&item.name))
@@ -529,10 +551,13 @@ impl TimeseriesCollection {
 
 impl IntoIterator for TimeseriesCollection {
     type Item = TimeseriesItem;
-    type IntoIter = std::vec::IntoIter<Self::Item>;
+    type IntoIter = std::iter::Map<
+        std::vec::IntoIter<Arc<TimeseriesItem>>,
+        fn(Arc<TimeseriesItem>) -> TimeseriesItem,
+    >;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.timeseries.into_iter()
+        self.timeseries.into_iter().map(Arc::unwrap_or_clone)
     }
 }
 

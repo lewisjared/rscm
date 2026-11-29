@@ -36,6 +36,7 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 // =============================================================================
 // State Value Types
@@ -232,7 +233,7 @@ pub(crate) struct InputPlan {
 enum Items<'a> {
     Listed(Vec<&'a TimeseriesItem>),
     Planned {
-        items: &'a [TimeseriesItem],
+        items: &'a [Arc<TimeseriesItem>],
         plan: Cow<'a, InputPlan>,
     },
 }
@@ -241,7 +242,7 @@ impl<'a> Items<'a> {
     fn get(&self, position: usize) -> Option<&'a TimeseriesItem> {
         match self {
             Items::Listed(items) => items.get(position).copied(),
-            Items::Planned { items, plan } => plan.indices.get(position).map(|&i| &items[i]),
+            Items::Planned { items, plan } => plan.indices.get(position).map(|&i| &*items[i]),
         }
     }
 
@@ -291,7 +292,7 @@ impl<'a> InputState<'a> {
 
     /// Build an InputState over the planned `items` of a collection, without collecting them.
     pub(crate) fn planned(
-        items: &'a [TimeseriesItem],
+        items: &'a [Arc<TimeseriesItem>],
         plan: &'a InputPlan,
         current_time: Time,
     ) -> Self {
@@ -898,7 +899,7 @@ mod input_state_window_tests {
 
     /// `items` read in order, each with its transform.
     fn with_reads(
-        items: &[TimeseriesItem],
+        items: &[Arc<TimeseriesItem>],
         transforms: Vec<ReadTransformInfo>,
         current_time: Time,
     ) -> InputState<'_> {
@@ -1070,7 +1071,7 @@ mod input_state_window_tests {
 
     #[test]
     fn test_input_state_scalar_window_with_unit_conversion() {
-        let item = create_scalar_item("Emissions", vec![1.0, 2.0, 3.0]);
+        let item = Arc::new(create_scalar_item("Emissions", vec![1.0, 2.0, 3.0]));
         let state = with_reads(
             std::slice::from_ref(&item),
             vec![
@@ -1089,7 +1090,7 @@ mod input_state_window_tests {
 
     #[test]
     fn test_input_state_four_box_window_with_unit_conversion() {
-        let item = create_four_box_item("Temperature");
+        let item = Arc::new(create_four_box_item("Temperature"));
         let state = with_reads(
             std::slice::from_ref(&item),
             vec![
@@ -1109,7 +1110,7 @@ mod input_state_window_tests {
     #[test]
     fn test_input_state_four_box_to_scalar_with_unit_conversion() {
         use crate::component::GridType;
-        let item = create_four_box_item("Forcing");
+        let item = Arc::new(create_four_box_item("Forcing"));
         let state = with_reads(
             std::slice::from_ref(&item),
             vec![ReadTransformInfo::new(GridType::FourBox, None).with_conversion_factor(2.0)],
@@ -1126,7 +1127,7 @@ mod input_state_window_tests {
     #[test]
     fn test_input_state_hemispheric_window_with_unit_conversion() {
         use crate::component::GridType;
-        let item = create_hemispheric_item("Precipitation");
+        let item = Arc::new(create_hemispheric_item("Precipitation"));
         let state = with_reads(
             std::slice::from_ref(&item),
             vec![ReadTransformInfo {
@@ -1150,7 +1151,7 @@ mod input_state_window_tests {
     #[test]
     fn test_input_state_four_box_to_hemispheric_with_unit_conversion() {
         use crate::component::GridType;
-        let item = create_four_box_item("Temperature");
+        let item = Arc::new(create_four_box_item("Temperature"));
         let state = with_reads(
             std::slice::from_ref(&item),
             vec![ReadTransformInfo::new(GridType::FourBox, None).with_conversion_factor(2.0)],
@@ -1171,8 +1172,8 @@ mod input_state_window_tests {
         use crate::component::GridType;
 
         let items = [
-            create_scalar_item("Emissions", vec![1.0, 2.0, 3.0]),
-            create_four_box_item("Temperature"),
+            Arc::new(create_scalar_item("Emissions", vec![1.0, 2.0, 3.0])),
+            Arc::new(create_four_box_item("Temperature")),
         ];
         let state = with_reads(
             &items,
@@ -1208,10 +1209,10 @@ mod input_state_window_tests {
     #[test]
     fn planned_state_reads_in_any_order() {
         let items = vec![
-            create_scalar_item("Long name", vec![1.0, 2.0]),
-            create_scalar_item("B", vec![3.0, 4.0]),
-            create_scalar_item("Unread", vec![0.0, 0.0]),
-            create_scalar_item("A", vec![5.0, 6.0]),
+            Arc::new(create_scalar_item("Long name", vec![1.0, 2.0])),
+            Arc::new(create_scalar_item("B", vec![3.0, 4.0])),
+            Arc::new(create_scalar_item("Unread", vec![0.0, 0.0])),
+            Arc::new(create_scalar_item("A", vec![5.0, 6.0])),
         ];
         let plan = InputPlan {
             indices: vec![0, 3, 1],

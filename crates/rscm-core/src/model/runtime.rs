@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use super::builder::ModelBuilder;
 use super::plan::{Step, StepPlan, Write};
+use super::template::{Patch, Scenario, Template};
 use super::transformations::aggregate_state_value;
 use super::types::CGraph;
 
@@ -47,11 +48,13 @@ pub struct Model {
     /// Uses Box<dyn ComponentState> with typetag for serialisation.
     pub(crate) component_states: BTreeMap<NodeIndex, Box<dyn ComponentState>>,
     /// Every coupling decision, resolved by the builder.
-    pub(crate) step_plan: StepPlan,
+    pub(crate) step_plan: Arc<StepPlan>,
     /// Scratch for stepping each component of the plan, made from it on the first step.
     buffers: Option<Vec<StepBuffers>>,
     /// The builder this model was built from, which a [`super::Record`] keeps as its spec.
     pub(crate) builder: Arc<ModelBuilder>,
+    /// The template this model was instantiated from, to reset it to.
+    template: Template,
 }
 
 /// Buffers for stepping one component, aligned with its [`Step`].
@@ -114,8 +117,9 @@ impl Model {
         components: CGraph,
         collection: TimeseriesCollection,
         time_axis: Arc<TimeAxis>,
-        step_plan: StepPlan,
+        step_plan: Arc<StepPlan>,
         builder: Arc<ModelBuilder>,
+        template: Template,
     ) -> Self {
         let component_states = components
             .node_indices()
@@ -130,7 +134,23 @@ impl Model {
             step_plan,
             buffers: None,
             builder,
+            template,
         }
+    }
+
+    /// Return to the first step as if instantiated from `scenario` with `patch`, reusing storage.
+    ///
+    /// Fails, leaving the model unchanged, as [`Template::instantiate`] does,
+    /// including for a scenario prepared by another template than this model's.
+    pub fn reset(&mut self, scenario: &Scenario, patch: &Patch) -> RSCMResult<()> {
+        self.builder =
+            self.template
+                .reset(scenario, patch, &mut self.components, &mut self.collection)?;
+        for (node, state) in &mut self.component_states {
+            *state = self.components[*node].create_initial_state();
+        }
+        self.time_index = 0;
+        Ok(())
     }
 
     /// Get a reference to a component's internal state.
@@ -333,7 +353,7 @@ impl Model {
 
     /// Step the model forward a step by solving each component for the current step.
     fn step_model(&mut self) -> RSCMResult<()> {
-        let plan = std::mem::take(&mut self.step_plan);
+        let plan = Arc::clone(&self.step_plan);
         let mut buffers = self
             .buffers
             .take()
@@ -343,7 +363,6 @@ impl Model {
             .iter()
             .zip(&mut buffers)
             .try_for_each(|(step, buffers)| self.step_model_component(step, buffers));
-        self.step_plan = plan;
         self.buffers = Some(buffers);
         result
     }
