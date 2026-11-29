@@ -147,6 +147,63 @@ The hooks run in instantiate, in the order of the coupling plan.
   and ClimateUDEB's initial values from the total forcing.
   Those move to prepare and to the initialise hooks.
 
+## Spec, template and model
+
+A spec declares and a template has resolved.
+Neither `ModelSpec` nor the `ModelBuilder` it fills says how components are hooked together.
+The builder derives that wiring at build time, under [ADR 0001](../adr/0001-builder-owns-step-coupling.md),
+and deriving it is the 2.3 ms build that every member repeats today.
+
+| | `ModelSpec` / `ModelBuilder` | `Template` | `Model` |
+| --- | --- | --- | --- |
+| Holds | components, parameters, lags, initial values, schema, grid weights | the spec, component graph, step plan, empty storage, default components | the wiring, values, patched components, states, current step |
+| Decides coupling | no | yes, once | inherits it |
+| Mutable | no | no, shared across threads | yes, one per member |
+| Serialised | as a record's builder | never, re-derived from its spec | as a `Record` |
+
+## Types
+
+Each stage is a function that returns an immutable value, written as a method on its input.
+Only the `Model` a runner steps is mutable.
+There is no stateful ensemble object, because it would hide which invariant holds and could not be shared.
+
+```python
+spec: ModelSpec = magicc.spec(structure)
+template: Template = spec.compile(time_axis)
+scenario: Scenario = template.prepare(magicc.inputs(spec, emissions))
+patches: PatchSet = magicc.parameters(spec).patches(ar6_table)
+model: Model = template.instantiate(scenario, patches[0])
+model.run()
+record: Record = model.checkpoint()
+```
+
+```rust
+impl ModelBuilder { fn compile(&self) -> RSCMResult<Template> }
+impl Template {
+    fn prepare(&self, prescribed: TimeseriesCollection) -> RSCMResult<Scenario>
+    fn instantiate(&self, scenario: &Scenario, patch: &Patch, start: Option<&Record>)
+        -> RSCMResult<Model>
+}
+fn run_ensemble(template: &Template, scenarios: &[Scenario], patches: &[Patch],
+                outputs: &Outputs, pool: &Pool) -> RSCMResult<EnsembleOutput>
+```
+
+## Saving and reloading
+
+`Record` keeps its format: the builder, every stored value, each component's state and the next step.
+A member's record writes its patched builder, so checkpointing is unchanged and a record stays self-contained.
+Templates and scenarios are never serialised as compiled objects, so loading keeps one construction path.
+
+- `Model.restore(record)` compiles the record's builder from scratch, as now.
+- `template.instantiate(scenario, patch, start=record)` skips compiling when the record's structure
+  matches the template's, and errors naming the difference otherwise.
+- `branch` becomes instantiate from a record with a new scenario or patch.
+
+A later option, outside the slices: when every scenario shares its prescribed history,
+run the history once per member, checkpoint, and branch into each scenario.
+History is about three quarters of a 1750 to 2100 run, so five scenarios would cost about 2.2 runs instead of 5.
+It needs a bitwise parity test of branched against full runs.
+
 ## Runners
 
 All three are model-agnostic and live in rscm-core, with Python wrappers.
