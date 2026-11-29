@@ -64,6 +64,7 @@ from rscm.names import (
     EFFICACY_ADJUSTED_ERF,
     EQUILIBRIUM_CLIMATE_SENSITIVITY,
     ERF_F_GASES,
+    NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3,
     SURFACE_AIR_TEMPERATURE_CHANGE,
 )
 from rscm.spec import ComponentSpec, Lag, ModelSetup, ModelSpec
@@ -307,6 +308,33 @@ def component_specs(
     }
 
 
+def _with_nitrate_pattern_source(config: ModelConfig) -> ModelConfig:
+    """``config`` with the nitrate agent keeping its pattern when nothing writes one.
+
+    `NitrateCloudForcing` writes it only with ``nitrate.efficacy_pattern_year``.
+    """
+    components = config["components"]
+    nitrate = components.get("NitrateCloudForcing") or {}
+    aggregation = components.get("ForcingAggregation")
+    if nitrate.get("nitrate", {}).get("efficacy_pattern_year") is not None or not (
+        aggregation and "agents" in aggregation
+    ):
+        return config
+    agents = [
+        {k: v for k, v in a.items() if k != "pattern_variable"}
+        if a.get("pattern_variable") == NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3
+        else a
+        for a in aggregation["agents"]
+    ]
+    return {
+        **config,
+        "components": {
+            **components,
+            "ForcingAggregation": {**aggregation, "agents": agents},
+        },
+    }
+
+
 def _initial_forcing(
     agents: Sequence[Mapping[str, Any]],
     first: Mapping[str, NDArray[np.float64]],
@@ -430,12 +458,21 @@ def setup(  # noqa: PLR0913
     time = np.asarray(time_axis.values(), dtype=np.float64)
     prescribed = _on_axis(v, inputs, time)
     drivers = {key: values for key, (values, _) in prescribed.items()}
+    config = _with_nitrate_pattern_source(config)
     specs = component_specs(config, required=required, optional=optional)
     components = {key: spec.build() for key, spec in specs.items()}
     _check_read(v, inputs, components.values())
     v.raise_if_any()
     first = {key: values[0] for key, (values, _) in prescribed.items()}
     given = dict(config.get("initial_forcing", {}))
+    for agent in specs["ForcingAggregation"].parameters["agents"]:
+        v.check(
+            agent["variable"] not in given or "pattern_variable" not in agent,
+            IssueKind.UNSUPPORTED,
+            f"initial_forcing.{agent['variable']}",
+            "cannot be given, because the agent takes its pattern from the run",
+        )
+    v.raise_if_any()
     if ERF_F_GASES not in given:
         given |= _first_fgas_forcing(
             components, prescribed, config["initial_values"], time_axis

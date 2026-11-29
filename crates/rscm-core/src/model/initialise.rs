@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::component::{GridType, VariableDefinition, VariableRole};
+use crate::component::{GridType, TimeseriesType, VariableDefinition, VariableRole};
 use crate::errors::{RSCMError, RSCMResult};
 use crate::spatial::FourBoxGrid;
 use crate::state::{GridTimeseriesWindow, ScalarWindow, TimeseriesWindow, VariableSource};
@@ -61,20 +61,23 @@ impl InitialValues<'_> {
 
     /// The prescribed series of a scalar input, to read at any time as `solve` would.
     pub fn prescribed(&self, name: &str) -> RSCMResult<ScalarWindow<'_>> {
-        let (slot, factor) = self.prescribed_slot(name)?;
+        let (slot, factor, timeseries_type) = self.prescribed_slot(name)?;
         let item = &self.collection.items()[slot];
         let series = item.data.as_scalar().ok_or_else(|| {
             self.error(format!(
                 "reads '{name}' as a scalar, but it is not stored as one"
             ))
         })?;
-        Ok(ScalarWindow::Direct(TimeseriesWindow::with_source(
-            series,
-            0,
-            &item.name,
-            factor,
-            VariableSource::Prescribed,
-        )))
+        Ok(ScalarWindow::Direct(
+            TimeseriesWindow::with_source(
+                series,
+                0,
+                &item.name,
+                factor,
+                VariableSource::Prescribed,
+            )
+            .with_timeseries_type(timeseries_type),
+        ))
     }
 
     /// The prescribed series of a four-box input, to read at any time as `solve` would.
@@ -82,7 +85,7 @@ impl InitialValues<'_> {
         &self,
         name: &str,
     ) -> RSCMResult<GridTimeseriesWindow<'_, FourBoxGrid>> {
-        let (slot, factor) = self.prescribed_slot(name)?;
+        let (slot, factor, timeseries_type) = self.prescribed_slot(name)?;
         let item = &self.collection.items()[slot];
         let series = item.data.as_four_box().ok_or_else(|| {
             self.error(format!(
@@ -95,22 +98,23 @@ impl InitialValues<'_> {
             &item.name,
             factor,
             VariableSource::Prescribed,
-        ))
+        )
+        .with_timeseries_type(timeseries_type))
     }
 
-    fn prescribed_slot(&self, name: &str) -> RSCMResult<(usize, FloatValue)> {
+    fn prescribed_slot(&self, name: &str) -> RSCMResult<(usize, FloatValue, TimeseriesType)> {
         let (_, slot, factor) = self.declared(name)?;
-        let prescribed = self.step.reads.iter().any(|r| {
+        let read = self.step.reads.iter().find(|r| {
             r.definition.name == name
                 && r.definition.role == VariableRole::Input
                 && r.producer.is_none()
         });
-        if !prescribed {
-            return Err(self.error(format!(
+        let read = read.ok_or_else(|| {
+            self.error(format!(
                 "reads the series of '{name}', which is not a prescribed input"
-            )));
-        }
-        Ok((slot, factor))
+            ))
+        })?;
+        Ok((slot, factor, read.timeseries_type))
     }
 
     /// Set a scalar variable's value, unless it is configured.

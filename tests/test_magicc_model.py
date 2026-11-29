@@ -449,3 +449,43 @@ def test_nitrogen_deposition_follows_the_land_fraction(emissions, input_files):
         return model.timeseries().get_timeseries_by_name("Nitrogen Pool").values()
 
     assert not np.array_equal(pool(config)[1:], pool(halved)[1:])
+
+
+NITRATE_FOSSIL = f"{ERF}|{full.NITRATE}"
+
+
+def _nitrate_agent(config):
+    agents = config["components"]["ForcingAggregation"]["agents"]
+    return next(a for a in agents if a["variable"] == NITRATE_FOSSIL)
+
+
+def test_nitrate_agent_keeps_its_pattern_without_a_pattern_year(translated):
+    config, inputs = translated
+    nitrate = copy.deepcopy(config["components"]["NitrateCloudForcing"])
+    nitrate["nitrate"]["efficacy_pattern_year"] = None
+    without_year = _with(config, "NitrateCloudForcing", **nitrate)
+    components = copy.deepcopy(without_year["components"])
+    del _nitrate_agent({"components": components})["pattern_variable"]
+    configured = {**without_year, "components": components}
+
+    def forcing(config):
+        setup = emissions_driven.setup_model(
+            config, inputs, TimeAxis.from_values(YEARS)
+        )
+        timeseries = setup.run().timeseries()
+        return timeseries.get_four_box_timeseries_by_name(
+            EFFICACY_ADJUSTED_ERF
+        ).values()
+
+    assert "pattern_variable" in _nitrate_agent(without_year)
+    np.testing.assert_array_equal(forcing(without_year), forcing(configured))
+    assert not np.array_equal(forcing(without_year), forcing(config))
+
+
+def test_initial_forcing_of_an_agent_with_a_run_pattern_is_unsupported(translated):
+    config, inputs = translated
+    given = {**config, "initial_forcing": {NITRATE_FOSSIL: [-0.1] * 4}}
+
+    issues = setup_issues(given, inputs)
+
+    assert (IssueKind.UNSUPPORTED, f"initial_forcing.{NITRATE_FOSSIL}") in issues
