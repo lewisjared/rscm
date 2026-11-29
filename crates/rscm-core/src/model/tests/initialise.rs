@@ -334,3 +334,107 @@ fn a_reset_whose_hook_fails_leaves_a_consistent_first_step() {
         fresh.checkpoint().unwrap().to_json().unwrap()
     );
 }
+
+/// Sets `Peak` from its prescribed input `Level` at `at`, or as the first step reads it without.
+/// With `pool` it reads `Pool`, which `Seed` produces.
+#[derive(Debug, Serialize, Deserialize)]
+struct Peak {
+    at: Option<Time>,
+    pool: bool,
+}
+
+#[typetag::serde]
+impl Component for Peak {
+    fn definitions(&self) -> Vec<VariableDefinition> {
+        let mut definitions = vec![
+            VariableDefinition::scalar_input("Level", "ppm"),
+            VariableDefinition::scalar_output("Peak", "ppm"),
+        ];
+        if self.pool {
+            definitions.push(VariableDefinition::scalar_input("Pool", "Mt"));
+        }
+        definitions
+    }
+
+    fn initialised_variables(&self) -> Vec<String> {
+        vec!["Peak".into()]
+    }
+
+    fn initialise(&self, values: &mut InitialValues) -> RSCMResult<()> {
+        let series = values.prescribed(if self.pool { "Pool" } else { "Level" })?;
+        let peak = match self.at {
+            Some(t) => series.interpolate(t)?,
+            None => series.get(),
+        };
+        values.set("Peak", peak)
+    }
+
+    fn solve(&self, _: Time, _: Time, input_state: &InputState) -> RSCMResult<OutputState> {
+        let level = input_state.get_scalar_window("Level").get();
+        Ok(HashMap::from([("Peak".into(), StateValue::Scalar(level))]))
+    }
+}
+
+fn peak(peak: Peak) -> ModelBuilder {
+    let level = crate::timeseries::Timeseries::new(
+        Array::range(1000.0, 6000.0, 1000.0).insert_axis(numpy::ndarray::Axis(1)),
+        Arc::new(TimeAxis::from_values(Array::range(2000.0, 2005.0, 1.0))),
+        crate::spatial::ScalarGrid,
+        "ppb".to_string(),
+        crate::interpolate::strategies::InterpolationStrategy::from(
+            crate::interpolate::strategies::LinearSplineStrategy::new(true),
+        ),
+    );
+    let pool = peak.pool;
+    let mut builder = ModelBuilder::new();
+    builder
+        .with_time_axis(Arc::new(TimeAxis::from_values(Array::range(
+            2000.0, 2005.0, 1.0,
+        ))))
+        .with_component_as("Peak", Arc::new(peak))
+        .with_prescribed_variable("Level", level);
+    if pool {
+        builder.with_component_as("Seed", seed(2.0));
+    }
+    builder
+}
+
+#[test]
+fn hook_reads_a_prescribed_series_in_the_declared_unit() {
+    let model = peak(Peak {
+        at: Some(2003.0),
+        pool: false,
+    })
+    .build()
+    .unwrap();
+    assert!((first(&model, "Peak") - 4.0).abs() < 1e-12);
+}
+
+#[test]
+fn a_prescribed_series_reads_the_first_step_as_its_type_does() {
+    let read = |timeseries_type| {
+        let mut builder = peak(Peak {
+            at: None,
+            pool: false,
+        });
+        builder.with_timeseries_type("Level", timeseries_type);
+        first(&builder.build().unwrap(), "Peak")
+    };
+    assert!((read(crate::component::TimeseriesType::Point) - 2.0).abs() < 1e-12);
+    assert!((read(crate::component::TimeseriesType::Average) - 1.0).abs() < 1e-12);
+}
+
+#[test]
+fn reading_the_series_of_a_produced_input_fails() {
+    let err = peak(Peak {
+        at: Some(2003.0),
+        pool: true,
+    })
+    .build()
+    .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("Peak reads the series of 'Pool', which is not a prescribed input"),
+        "{err}"
+    );
+}

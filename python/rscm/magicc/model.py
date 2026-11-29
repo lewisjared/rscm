@@ -29,7 +29,7 @@ into it.
 from __future__ import annotations
 
 import difflib
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -63,10 +63,9 @@ from rscm.names import (
     ATMOSPHERIC_CONCENTRATIONS_CO2,
     EFFICACY_ADJUSTED_ERF,
     EQUILIBRIUM_CLIMATE_SENSITIVITY,
-    ERF_AEROSOLS_DIRECT_EFFECT,
     ERF_F_GASES,
+    NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3,
     SURFACE_AIR_TEMPERATURE_CHANGE,
-    child,
 )
 from rscm.spec import ComponentSpec, Lag, ModelSetup, ModelSpec
 from rscm.validation import InputValidationError, Issue, IssueKind, Validator
@@ -89,10 +88,8 @@ __all__ = [
     "check_axis",
     "check_on_axis",
     "component_specs",
-    "nitrate_pattern",
     "setup",
     "with_lags",
-    "with_nitrate_pattern",
 ]
 
 ModelConfig = dict[str, Any]
@@ -311,63 +308,31 @@ def component_specs(
     }
 
 
-NITRATE_FOSSIL = child(child(ERF_AEROSOLS_DIRECT_EFFECT, "NO3"), "Fossil")
+def _with_nitrate_pattern_source(config: ModelConfig) -> ModelConfig:
+    """``config`` with the nitrate agent keeping its pattern when nothing writes one.
 
-
-def nitrate_pattern(
-    config: ModelConfig,
-    drivers: Mapping[str, ArrayLike] | TimeseriesCollection,
-    time: Sequence[float],
-) -> list[float] | None:
-    """Return the nitrate agent's pattern from ``config``'s `NitrateCloudForcing`.
-
-    MAGICC7 takes it from nitrate forcing in ``nitrate.efficacy_pattern_year``.
-    ``drivers`` holds the component's inputs on ``time``,
-    such as the collection a scenario is prepared from.
-    Without that year or those inputs this returns None,
-    and the agent keeps its pattern.
+    `NitrateCloudForcing` writes it only with ``nitrate.efficacy_pattern_year``.
     """
-    nitrate = config["components"].get("NitrateCloudForcing") or {}
-    year = nitrate.get("nitrate", {}).get("efficacy_pattern_year")
-    if year is None:
-        return None
-    builder = NitrateCloudForcingBuilder.from_parameters(cast("Any", nitrate))
-    definitions = builder.build().definitions()
-    names = [d.name for d in definitions if d.role == VariableRole.Input]
-    if not all(name in drivers for name in names):
-        return None
-
-    def values(name: str) -> NDArray[np.float64]:
-        value = drivers[name]
-        if isinstance(drivers, TimeseriesCollection):
-            value = cast("Any", value).values()
-        return np.asarray(value, dtype=np.float64)
-
-    inputs = {name: values(name) for name in names}
-    return list(builder.nitrate_pattern(inputs, list(time), float(year)))
-
-
-def with_nitrate_pattern(
-    config: ModelConfig, pattern: Sequence[float] | None
-) -> ModelConfig:
-    """``config`` with ``pattern`` as the nitrate agent's, or unchanged for None.
-
-    `nitrate_pattern` calculates it.
-    """
-    if pattern is None:
+    components = config["components"]
+    nitrate = components.get("NitrateCloudForcing") or {}
+    aggregation = components.get("ForcingAggregation")
+    if nitrate.get("nitrate", {}).get("efficacy_pattern_year") is not None or not (
+        aggregation and "agents" in aggregation
+    ):
         return config
-    aggregation = config["components"]["ForcingAggregation"]
     agents = [
-        {**a, "regional_pattern": list(pattern)}
-        if a["variable"] == NITRATE_FOSSIL
+        {k: v for k, v in a.items() if k != "pattern_variable"}
+        if a.get("pattern_variable") == NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3
         else a
         for a in aggregation["agents"]
     ]
-    components = {
-        **config["components"],
-        "ForcingAggregation": {**aggregation, "agents": agents},
+    return {
+        **config,
+        "components": {
+            **components,
+            "ForcingAggregation": {**aggregation, "agents": agents},
+        },
     }
-    return {**config, "components": components}
 
 
 def _initial_forcing(
@@ -493,13 +458,21 @@ def setup(  # noqa: PLR0913
     time = np.asarray(time_axis.values(), dtype=np.float64)
     prescribed = _on_axis(v, inputs, time)
     drivers = {key: values for key, (values, _) in prescribed.items()}
-    config = with_nitrate_pattern(config, nitrate_pattern(config, drivers, list(time)))
+    config = _with_nitrate_pattern_source(config)
     specs = component_specs(config, required=required, optional=optional)
     components = {key: spec.build() for key, spec in specs.items()}
     _check_read(v, inputs, components.values())
     v.raise_if_any()
     first = {key: values[0] for key, (values, _) in prescribed.items()}
     given = dict(config.get("initial_forcing", {}))
+    for agent in specs["ForcingAggregation"].parameters["agents"]:
+        v.check(
+            agent["variable"] not in given or "pattern_variable" not in agent,
+            IssueKind.UNSUPPORTED,
+            f"initial_forcing.{agent['variable']}",
+            "cannot be given, because the agent takes its pattern from the run",
+        )
+    v.raise_if_any()
     if ERF_F_GASES not in given:
         given |= _first_fgas_forcing(
             components, prescribed, config["initial_values"], time_axis

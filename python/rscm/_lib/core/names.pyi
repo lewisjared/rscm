@@ -66,6 +66,10 @@ ERF_AEROSOLS_INDIRECT_EFFECT: Final = (
     "Effective Radiative Forcing|Aerosols|Indirect Effect"
 )
 """Aerosol-cloud interaction forcing."""
+NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3: Final = (
+    "Normalised Effective Radiative Forcing|Aerosols|Direct Effect|NO3"
+)
+"""Nitrate forcing in each box per unit global nitrate forcing, held for the run."""
 ERF_OZONE: Final = "Effective Radiative Forcing|Ozone"
 """Ozone forcing."""
 ERF_OZONE_STRATOSPHERIC: Final = "Effective Radiative Forcing|Ozone|Stratospheric"

@@ -26,6 +26,7 @@
 //!   the previous year's value, for the internal efficacies
 //! - `2xCO2 Effective Radiative Forcing` (W/m^2), only with the `climate` parameter:
 //!   the previous year's value, for the internal efficacies
+//! - each agent's `pattern_variable` (four-box, dimensionless): its pattern for the internal efficacy
 //!
 //! # Outputs
 //!
@@ -109,6 +110,7 @@ impl ForcingAggregation {
 
     /// Internal efficacies as `internal_efficacies`,
     /// with the patterns of agents with `pattern_terms` from the ERF `lookup` reads.
+    /// Agents with `pattern_variable` keep `regional_pattern`, because a run sets their pattern.
     pub fn internal_efficacies_from(
         &self,
         ecs: FloatValue,
@@ -116,13 +118,15 @@ impl ForcingAggregation {
         lookup: &Lookup,
     ) -> RSCMResult<Option<Vec<FloatValue>>> {
         let k = self.constants();
-        let patterns = self.patterns_with(lookup, &k)?;
+        let patterns = self.patterns_with(lookup, None, &k)?;
         Ok(self.internal_efficacies_with(ecs, erf_2xco2, patterns))
     }
 
     /// Pattern of each agent: its `pattern_terms` summed in `pattern_year`, or `regional_pattern`.
+    ///
+    /// Agents with `pattern_variable` keep `regional_pattern`, because a run sets their pattern.
     pub fn patterns(&self, lookup: &Lookup) -> RSCMResult<Vec<[FloatValue; 4]>> {
-        Ok(self.patterns_with(lookup, &self.constants())?.clone())
+        Ok(self.patterns_with(lookup, None, &self.constants())?.clone())
     }
 
     fn constants(&self) -> Constants {
@@ -142,12 +146,18 @@ impl ForcingAggregation {
     fn patterns_with<'k>(
         &self,
         lookup: &Lookup,
+        variable: Option<&PatternLookup>,
         k: &'k Constants,
     ) -> RSCMResult<&'k Vec<[FloatValue; 4]>> {
-        memo_ref(&k.patterns, || self.compute_patterns(lookup, k))
+        memo_ref(&k.patterns, || self.compute_patterns(lookup, variable, k))
     }
 
-    fn compute_patterns(&self, lookup: &Lookup, k: &Constants) -> RSCMResult<Vec<[FloatValue; 4]>> {
+    fn compute_patterns(
+        &self,
+        lookup: &Lookup,
+        variable: Option<&PatternLookup>,
+        k: &Constants,
+    ) -> RSCMResult<Vec<[FloatValue; 4]>> {
         let agents = &self.parameters.agents;
         let mut wanted: Vec<(&str, Time)> = Vec::new();
         for agent in agents {
@@ -175,13 +185,18 @@ impl ForcingAggregation {
         };
         Ok(agents
             .iter()
-            .map(|agent| match agent.pattern_year {
-                Some(year) => fold_terms(&agent.pattern_terms, &|name| at(name, year), &|a, b| {
-                    std::array::from_fn(|i| a[i] + b[i])
-                })
-                .unwrap_or(agent.regional_pattern),
-                None => agent.regional_pattern,
-            })
+            .map(
+                |agent| match (agent.pattern_year, &agent.pattern_variable, variable) {
+                    (Some(year), _, _) => {
+                        fold_terms(&agent.pattern_terms, &|name| at(name, year), &|a, b| {
+                            std::array::from_fn(|i| a[i] + b[i])
+                        })
+                        .unwrap_or(agent.regional_pattern)
+                    }
+                    (None, Some(name), Some(variable)) => variable(name),
+                    _ => agent.regional_pattern,
+                },
+            )
             .collect())
     }
 
@@ -230,6 +245,7 @@ impl ForcingAggregation {
     fn initial_internal_efficacies<'k>(
         &self,
         lookup: &Lookup,
+        variable: Option<&PatternLookup>,
         k: &'k Constants,
     ) -> RSCMResult<&'k Vec<FloatValue>> {
         memo_ref(&k.initial_internal, || {
@@ -238,7 +254,7 @@ impl ForcingAggregation {
                 .climate
                 .as_ref()
                 .map_or((FloatValue::NAN, FloatValue::NAN), |c| (c.ecs, c.erf_2xco2));
-            let patterns = self.patterns_with(lookup, k)?;
+            let patterns = self.patterns_with(lookup, variable, k)?;
             Ok(self
                 .internal_efficacies_with(ecs, q, patterns)
                 .unwrap_or_else(|| {
@@ -263,6 +279,7 @@ impl ForcingAggregation {
     /// four entries for a regional agent and one otherwise.
     /// `lookup` gives an agent's prescribed variable at other times,
     /// which harmonisation and `constant_after_year` read.
+    /// Agents with `pattern_variable` keep `regional_pattern`, because a run sets their pattern.
     pub fn aggregate(
         &self,
         values: &[Vec<FloatValue>],
@@ -275,7 +292,7 @@ impl ForcingAggregation {
             .aggregate_with(
                 &forcing,
                 &|agent| agent_inputs(agent).len(),
-                self.initial_internal_efficacies(lookup, &k)?,
+                self.initial_internal_efficacies(lookup, None, &k)?,
             )
             .0)
     }
@@ -645,6 +662,9 @@ fn validate_summation(parameters: &ForcingAggregationParameters) -> RSCMResult<(
 /// An agent variable at any time: four values for a regional agent and one otherwise.
 pub type Lookup<'a> = dyn Fn(&str, bool, Time) -> RSCMResult<Vec<FloatValue>> + 'a;
 
+/// An agent's `pattern_variable` in the current step.
+type PatternLookup<'a> = dyn Fn(&str) -> [FloatValue; 4] + 'a;
+
 fn prescribed_only(name: &str, source: VariableSource) -> RSCMResult<()> {
     if source == VariableSource::Prescribed {
         return Ok(());
@@ -677,6 +697,9 @@ fn validate_scaling(parameters: &ForcingAggregationParameters) -> RSCMResult<()>
         }
         if let Some(name) = names.iter().find(|n| !variables.iter().any(|v| v == *n)) {
             return fail(&format!("pattern_terms names no agent variable {name}"));
+        }
+        if agent.pattern_variable.is_some() && agent.pattern_year.is_some() {
+            return fail("pattern_variable replaces pattern_terms and pattern_year");
         }
         let from = &agent.sum_of_scale_from;
         if !from.is_empty() && from.len() != agent.sum_of.len() {
@@ -725,6 +748,14 @@ impl Component for ForcingAggregation {
                 })
             })
             .collect();
+        for name in self
+            .parameters
+            .agents
+            .iter()
+            .filter_map(|a| a.pattern_variable.as_ref())
+        {
+            definitions.push(VariableDefinition::four_box_input(name, "1"));
+        }
         if self.parameters.climate.is_some() {
             definitions.push(VariableDefinition::scalar_input(
                 EQUILIBRIUM_CLIMATE_SENSITIVITY,
@@ -784,10 +815,12 @@ impl Component for ForcingAggregation {
                 Ok(vec![window.interpolate(t)?])
             }
         };
+        let pattern =
+            |name: &str| REGIONS.map(|region| input_state.get_four_box_window(name).get(region));
         let forcing = self.variable_forcing(&values, &lookup, t_next, k)?;
         let drifting;
         let internal = match &self.parameters.climate {
-            None => self.initial_internal_efficacies(&lookup, k)?,
+            None => self.initial_internal_efficacies(&lookup, Some(&pattern), k)?,
             Some(climate) => {
                 let ecs = input_state
                     .get_scalar_window(EQUILIBRIUM_CLIMATE_SENSITIVITY)
@@ -798,7 +831,7 @@ impl Component for ForcingAggregation {
                 } else {
                     (climate.ecs, climate.erf_2xco2)
                 };
-                let patterns = self.patterns_with(&lookup, k)?;
+                let patterns = self.patterns_with(&lookup, Some(&pattern), k)?;
                 drifting = self
                     .internal_efficacies_with(ecs, q, patterns)
                     .ok_or_else(|| {
@@ -850,6 +883,7 @@ mod tests {
             relative_to_year: None,
             pattern_terms: Vec::new(),
             pattern_year: None,
+            pattern_variable: None,
         }
     }
 

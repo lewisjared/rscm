@@ -342,17 +342,10 @@ climate = ClimateUDEBBuilder.from_parameters(climate_parameters)
 # Each applies MAGICC7's efficacy and regional pattern to its agent.
 # The halocarbon agents sum their species first.
 # `summation` sets MAGICC7's order of addition, which matters for bit-for-bit agreement.
+# The nitrate agent reads its pattern from `NitrateCloudForcing` through `pattern_variable`.
 
 # %%
 agents = full.forcing_agents(p, years, prescribed, emissions)
-nitrate_pattern = nitrate_cloud.nitrate_pattern(
-    {name: values for name, (values, _) in nitrate_cloud_inputs.items()},
-    list(years),
-    p["rf_regions_normyear"],
-)
-for agent in agents:
-    if agent["variable"] == f"{ERF}|{full.DIRECT}|NO3|Fossil":
-        agent["regional_pattern"] = list(nitrate_pattern)
 
 
 def with_prefix(terms):

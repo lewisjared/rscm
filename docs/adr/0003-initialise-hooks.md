@@ -94,3 +94,19 @@ Reads made inside `solve_first_step` count as the hook's reads.
 - A hook reads and writes only on the declared grid of a variable stored on that grid,
   and fails with a message otherwise.
 - `solve_first_step` is added with the F-gas case. CH4Oxidation needs only reads and writes.
+
+## Amendment 2026-11-29: prescribed series
+
+A hook may read the full prescribed series of an input its component declares.
+`values.prescribed(name)` and `values.prescribed_four_box(name)` return a window over the series,
+in the declared unit, which reads any time as `solve` does.
+They fail for an input that a component produces, because its later values are not yet written.
+Prescribed data is in place before any hook runs, so these reads order nothing.
+
+MAGICC's nitrate pattern needs this.
+`NitrateCloudForcing` sets it from its parameters and its prescribed emissions and optical thicknesses
+up to `nitrate.efficacy_pattern_year`.
+It writes the pattern to `Normalised Effective Radiative Forcing|Aerosols|Direct Effect|NO3`,
+a four-box output held for the run,
+and `ForcingAggregation`'s nitrate agent reads that as its `pattern_variable`.
+So a hook still writes only its own component's variables, and no hook writes another's parameters.

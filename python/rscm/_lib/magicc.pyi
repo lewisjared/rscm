@@ -1018,7 +1018,9 @@ class NitrateParameters(TypedDict, total=False):
     efficacy_pattern_year: float | None
     """Year whose forcing sets nitrate's pattern for its internal efficacy.
 
-    The model setup applies it to the ``ForcingAggregation`` nitrate agent.
+    The component then writes the pattern to
+    ``Normalised Effective Radiative Forcing|Aerosols|Direct Effect|NO3``,
+    which the ``ForcingAggregation`` nitrate agent reads as its ``pattern_variable``.
     """
     scale: float
     harmonisation: ForcingTarget | None
@@ -1213,6 +1215,8 @@ class ForcingAgent(TypedDict, total=False):
     pattern_terms: list[ForcingTerm]
     """Variables whose box ERF in ``pattern_year`` replaces ``regional_pattern``."""
     pattern_year: float
+    pattern_variable: str
+    """Four-box variable whose first step replaces ``regional_pattern`` in a run."""
 
 class Harmonisation(TypedDict, total=False):
     """Harmonisation of an agent's ERF to a target change since pre-industrial."""
@@ -1292,6 +1296,7 @@ class ForcingAggregationBuilder(ComponentBuilder):
         each ``sum_of`` variable in turn.
         ``inputs`` holds the prescribed series of agent variables on ``time``,
         which harmonised, held and relative agents read.
+        Agents with ``pattern_variable`` keep ``regional_pattern``.
         """
     def variable_scales(
         self,
@@ -1321,7 +1326,8 @@ class ForcingAggregationBuilder(ComponentBuilder):
 
         ``erf_2xco2`` is the 2xCO2 effective radiative forcing in W/m².
         Without ``climate`` these are the agents' own ``internal_efficacy``.
-        Agents with ``pattern_terms`` read the prescribed ``inputs`` on ``time``.
+        Agents with ``pattern_terms`` read the prescribed ``inputs`` on ``time``,
+        and agents with ``pattern_variable`` keep ``regional_pattern``.
         """
     def patterns(
         self,
@@ -1331,7 +1337,7 @@ class ForcingAggregationBuilder(ComponentBuilder):
         """Return each agent's pattern.
 
         Agents with ``pattern_terms`` take it from the prescribed ``inputs``
-        on ``time``.
+        on ``time``, and agents with ``pattern_variable`` keep ``regional_pattern``.
         """
     def build(self) -> RustComponent:
         """Build the forcing aggregation component."""

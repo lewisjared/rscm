@@ -106,6 +106,12 @@ pub struct ForcingAgent {
     /// unit: yr
     #[serde(default)]
     pub pattern_year: Option<FloatValue>,
+
+    /// Four-box variable whose value replaces `regional_pattern` for the internal efficacy in a run,
+    /// such as the nitrate pattern `NitrateCloudForcing` writes.
+    /// It is held for the run, so the first step's value applies.
+    #[serde(default)]
+    pub pattern_variable: Option<String>,
 }
 
 /// Harmonisation of an agent's ERF to a target change since a pre-industrial year.

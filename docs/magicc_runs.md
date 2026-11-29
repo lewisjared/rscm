@@ -134,8 +134,11 @@ It reads the emissions and the optical thickness of each cloud-active species,
 which `full.nitrate_cloud_inputs` gives on the time axis.
 Its parameters hold the nitrate and cloud factors, harmonisation targets, weights and patterns,
 so these also follow a change on the built configuration.
-The setup takes the nitrate efficacy pattern from the component's forcing in
+The component also writes nitrate's efficacy pattern from its forcing in
 `nitrate.efficacy_pattern_year`, which `from_magicc7` sets to `rf_regions_normyear`.
+`ForcingAggregation`'s nitrate agent reads it with `pattern_variable`, so each member sets its own.
+With the year unset, the build drops `pattern_variable` and the agent keeps its `regional_pattern`.
+`initial_forcing` cannot hold the nitrate agent, because its pattern is known only once the run starts.
 `full.natural_emissions` calculates the natural CH4 and N2O emissions that close MAGICC7's budget.
 They are stated parameters of the components, so they can be changed on the configuration.
 `N2OChemistryBuilder.natural_emissions_in_balance` instead gives the natural N2O emissions
