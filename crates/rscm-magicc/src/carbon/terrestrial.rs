@@ -142,6 +142,7 @@ impl ComponentState for TerrestrialCarbonState {
 
 /// Terrestrial carbon cycle component.
 #[derive(Debug, Clone, Serialize, Deserialize, ComponentIO)]
+#[serde(from = "SerialisedTerrestrialCarbon")]
 #[component(tags = ["carbon-cycle", "terrestrial", "magicc"], category = "Carbon Cycle")]
 #[inputs(
     co2_concentration { name = "Atmospheric Concentrations|CO2", unit = "ppm", description = "Atmospheric CO2 concentration, extrapolated to mid-year for fertilisation" },
@@ -161,7 +162,24 @@ impl ComponentState for TerrestrialCarbonState {
     total_respiration { name = "Respiration|Land", unit = "GtC/yr", description = "Respiration and decay over the step, the NPP that is neither stored nor deforested" },
 )]
 pub struct TerrestrialCarbon {
+    /// The parameters as given, so a patched field is normalised again.
+    #[serde(rename = "parameters")]
+    given: TerrestrialCarbonParameters,
+
+    #[serde(skip)]
     parameters: TerrestrialCarbonParameters,
+}
+
+/// The serialised form of [`TerrestrialCarbon`], from which the normalised parameters are rebuilt.
+#[derive(Deserialize)]
+struct SerialisedTerrestrialCarbon {
+    parameters: TerrestrialCarbonParameters,
+}
+
+impl From<SerialisedTerrestrialCarbon> for TerrestrialCarbon {
+    fn from(value: SerialisedTerrestrialCarbon) -> Self {
+        Self::from_parameters(value.parameters)
+    }
 }
 
 impl TerrestrialCarbon {
@@ -175,7 +193,8 @@ impl TerrestrialCarbon {
     /// The parameters are [normalised](TerrestrialCarbonParameters::normalised) as in MAGICC7.
     pub fn from_parameters(parameters: TerrestrialCarbonParameters) -> Self {
         Self {
-            parameters: parameters.normalised(),
+            parameters: parameters.clone().normalised(),
+            given: parameters,
         }
     }
 
@@ -919,6 +938,20 @@ mod tests {
             params.detritus_pool_pi,
             params.soil_pool_pi,
         ]
+    }
+
+    #[test]
+    fn test_deserialising_normalises_a_patched_field() {
+        let mut json = serde_json::to_value(default_component()).unwrap();
+        json["parameters"]["npp_to_plant_fraction"] = 0.7.into();
+        let patched: TerrestrialCarbon = serde_json::from_value(json.clone()).unwrap();
+        let built = TerrestrialCarbon::from_parameters(TerrestrialCarbonParameters {
+            npp_to_plant_fraction: 0.7,
+            ..TerrestrialCarbonParameters::default()
+        });
+        assert!(built.parameters.npp_to_plant_fraction < 0.7);
+        assert_eq!(format!("{patched:?}"), format!("{built:?}"));
+        assert_eq!(serde_json::to_value(&patched).unwrap(), json);
     }
 
     #[test]

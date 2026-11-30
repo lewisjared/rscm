@@ -49,6 +49,8 @@ from rscm.names import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from numpy.typing import NDArray
 
     from rscm.core import Model
@@ -217,6 +219,17 @@ def load_ar6(member: int) -> FullRun:
         _read_data(stem), {**load_default().parameters, **_json(stem, "config")}
     )
     return _with_inputs(run)
+
+
+def ar6_config(member: int) -> dict[str, Any]:
+    """An AR6 member's own configuration, without the default run's parameters."""
+    return _json(DATA.with_name(f"07_ssp245_ar6_{member:03d}"), "config")
+
+
+def ar6_table(members: Iterable[int]) -> dict[str, list[Any]]:
+    """The members' configurations as a table, one value per member for each key."""
+    configs = [ar6_config(member) for member in members]
+    return {key: [config[key] for config in configs] for key in configs[0]}
 
 
 @cache
