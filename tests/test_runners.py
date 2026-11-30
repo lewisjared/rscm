@@ -92,7 +92,12 @@ class TwoLayer:
         )
 
     def patches(self, spec: ModelSpec, template: Template, table: Any) -> list[Patch]:
-        return self.parameters(spec).patches(template, table)
+        space = self.parameters(spec)
+        unknown = [name for name in table if name not in space]
+        if unknown:
+            msg = f"{unknown[0]!r} is not a parameter"
+            raise ValueError(msg)
+        return space.patches(template, table)
 
 
 ADAPTER: Adapter = TwoLayer()
@@ -170,6 +175,24 @@ def test_a_scenario_column_is_rejected(scenarios, time_axis):
 def test_an_unknown_column_is_rejected(scenarios, time_axis):
     with pytest.raises(ValueError, match="ecs"):
         run(scenarios, time_axis, {**TABLE, "ecs": [3.0] * 4})
+
+
+def test_an_unknown_text_column_is_rejected(scenarios, time_axis):
+    with pytest.raises(ValueError, match="'typo' is not a parameter"):
+        run(scenarios, time_axis, {**TABLE, "typo": ["a", "a", "b", "b"]})
+
+
+@pytest.mark.parametrize(
+    ("efficacy", "groups"), [([1.3, 1.3], 1), ([1.0, 1.3], 2)], ids=["one", "two"]
+)
+def test_structure_columns_alone_run_every_member(
+    scenarios, time_axis, efficacy, groups
+):
+    result = run(scenarios, time_axis, {"deep_ocean_efficacy": efficacy})
+    assert result.groups == groups
+    for m, value in enumerate(efficacy):
+        reference = expected(scenarios["high"], time_axis, 1.0, value)
+        assert np.array_equal(result.values[1, m, 0], reference[TEMPERATURE])
 
 
 def test_an_empty_table_is_rejected(scenarios, time_axis):

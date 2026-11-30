@@ -173,7 +173,8 @@ def run_ensemble(  # noqa: PLR0913
     the Structure parameters of ``adapter.parameters`` and columns of text.
     Each group's values are merged into ``structure`` by column name,
     and the group's spec is compiled once for every scenario.
-    Every other column goes to ``adapter.patches``.
+    Every column but the Structure parameters goes to ``adapter.patches``,
+    which rejects one the adapter does not take.
 
     Parameters
     ----------
@@ -211,7 +212,8 @@ def run_ensemble(  # noqa: PLR0913
         groups.setdefault(key, []).append(i)
     if not chooses:
         groups = {(): list(range(n))}
-    rest = [c for c in _names(members) if c not in chooses]
+    structural = {c for c in chooses if space.get(c) is not None}
+    rest = [c for c in _names(members) if c not in structural]
 
     names = list(scenarios)
     pool = ThreadPool(n_threads)
@@ -220,8 +222,11 @@ def run_ensemble(  # noqa: PLR0913
         compiled = compile_scenarios(
             adapter, {**structure, **dict(zip(chooses, key))}, scenarios, time_axis
         )
-        table = _take(members, rest, rows if len(groups) > 1 else None)
-        patches = member_patches(adapter, compiled.spec, compiled.template, table)
+        if rest:
+            table = _take(members, rest, rows if len(groups) > 1 else None)
+            patches = member_patches(adapter, compiled.spec, compiled.template, table)
+        else:
+            patches = [Patch() for _ in rows]
         out = _run_ensemble(
             compiled.template,
             [compiled.scenarios[name] for name in names],
