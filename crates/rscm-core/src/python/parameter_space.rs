@@ -2,6 +2,7 @@ use numpy::PyReadonlyArray1;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
+use rayon::prelude::*;
 
 use crate::model::{Parameter, ParameterKind, ParameterSpace, ParameterTarget, Patch};
 use crate::python::template::{PyPatch, PyTemplate};
@@ -184,6 +185,7 @@ impl PyParameterSpace {
         let space = &self.0;
         let patches = py.detach(|| {
             (0..rows)
+                .into_par_iter()
                 .map(|row| {
                     let values: Vec<(&str, FloatValue)> = columns
                         .iter()
@@ -193,6 +195,8 @@ impl PyParameterSpace {
                         .patch(space, &values)
                         .map_err(|e| format!("Row {row}: {e}"))
                 })
+                .collect::<Vec<_>>()
+                .into_iter()
                 .collect::<Result<Vec<Patch>, String>>()
         });
         patches

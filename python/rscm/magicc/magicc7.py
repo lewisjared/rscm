@@ -161,6 +161,13 @@ but `patches` checks it as one.
 
 _TEXT_KEYS = ("oceancc_model",)
 
+_STRUCTURE_PARAMETERS = frozenset(
+    {
+        *AR6_STRUCTURE_KEYS,
+        *(f"{group}_switchfromconc2emis_year" for group in full.CONCENTRATION_UNITS),
+    }
+)
+
 _POOLS = {
     "plant": CARBON_POOL_PLANT,
     "detritus": CARBON_POOL_DETRITUS,
@@ -276,17 +283,26 @@ def spec(structure: Mapping[str, Any]) -> MAGICC7Spec:
     with ``time_axis`` required,
     and ``natural_emissions`` from `natural_emissions`.
     ``concentration_driven`` chooses [rscm.magicc.concentration_driven][].
+    A key of `AR6_STRUCTURE_KEYS` or a ``<group>_switchfromconc2emis_year``
+    replaces that MAGICC7 parameter, as `rscm.run_ensemble` sets a group's values.
 
     Raises `ValueError` for a missing or unknown key,
     and `InputValidationError` as `from_magicc7` does for the configuration.
     """
-    unknown = sorted(set(structure) - set(STRUCTURE_KEYS))
+    choices = {k: v for k, v in structure.items() if k in _STRUCTURE_PARAMETERS}
+    unknown = sorted(set(structure) - set(STRUCTURE_KEYS) - set(choices))
     if unknown:
         msg = f"structure has unknown keys: {', '.join(unknown)}"
         raise ValueError(msg)
     _required(structure, "time_axis")
     natural = _required(structure, "natural_emissions")
-    kwargs = {k: v for k, v in structure.items() if k != "natural_emissions"}
+    kwargs = {
+        k: v
+        for k, v in structure.items()
+        if k != "natural_emissions" and k not in choices
+    }
+    if choices:
+        kwargs["parameters"] = {**(structure.get("parameters") or {}), **choices}
     config, translation = full.translate_configuration(
         **kwargs, natural_emissions=natural
     )

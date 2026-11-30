@@ -1348,7 +1348,7 @@ class ParameterSpace:
         Make one patch per member, from a table of parameter values.
 
         Row ``i`` of every column gives member ``i``.
-        The patches are built with the GIL released.
+        The patches are built in parallel with the GIL released.
 
         Parameters
         ----------
