@@ -140,7 +140,8 @@ def read_calibration(
     Raises an `InputValidationError` for an unknown column and for every invalid member,
     see `rscm.fair.validation`.
     FaIR ignores `forcing_scale` for prescribed forcing,
-    so scale it in the inputs as fair-calibrate does, see `setup_model`.
+    so scale it in the inputs as fair-calibrate does,
+    see ``scale_prescribed_forcing`` of `rscm.fair.adapter.spec`.
     """
     import pandas as pd  # noqa: PLC0415
 

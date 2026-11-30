@@ -190,7 +190,7 @@ def from_fair(
     `f` is a `fair.FAIR` with its species, configs and inputs filled,
     and its initial state FaIR's default.
     `config` and `scenario` may be left out when `f` has only one.
-    `rscm.fair.setup_model` sets up the model from them.
+    `rscm.fair.adapter` makes the model from them.
     FaIR ignores `forcing_scale` for prescribed forcing, so the inputs are unscaled.
     The species properties are read from `f.properties_df`, which FaIR runs from.
     Raises an `InputValidationError` for options `rscm.fair` lacks,

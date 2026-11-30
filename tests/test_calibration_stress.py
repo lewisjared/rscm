@@ -21,8 +21,8 @@ from rscm._lib.two_layer import TwoLayerBuilder
 from rscm.calibrate import (
     Chain,
     EnsembleSampler,
+    FunctionRunner,
     GaussianLikelihood,
-    ModelRunner,
     ParameterSet,
     Target,
     Uniform,
@@ -89,7 +89,7 @@ def simple_calibration_setup():
         "heat_capacity_surface": true_params["heat_capacity_surface"],
     }
 
-    def model_factory(param_values):
+    def model_function(param_values):
         all_params = fixed_params.copy()
         all_params.update(param_values)
         component = TwoLayerBuilder.from_parameters(all_params).build()
@@ -118,8 +118,8 @@ def simple_calibration_setup():
         temp = result.get("Surface Air Temperature Change").as_scalar()
         return {"Surface Air Temperature Change": {2010.0: float(temp)}}
 
-    runner = ModelRunner(
-        model_factory=model_factory,
+    runner = FunctionRunner(
+        function=model_function,
         parameter_names=["lambda0", "a"],
         output_variables=["Surface Air Temperature Change"],
     )

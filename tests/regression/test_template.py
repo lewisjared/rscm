@@ -1,4 +1,4 @@
-"""AR6 members instantiated from one compiled template, against building each."""
+"""AR6 members instantiated from one compiled template, against each one's own spec."""
 
 from __future__ import annotations
 
@@ -8,40 +8,22 @@ import numpy as np
 import pytest
 
 from rscm.core import PrescribedLayout
-from rscm.magicc import emissions_driven, full, magicc7
+from rscm.magicc import magicc7
 from rscm.names import (
     EFFICACY_ADJUSTED_ERF,
     HEAT_UPTAKE,
     NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3,
     Convention,
 )
-from rscm.spec import _changed
+from rscm.spec import _changed, collection
 
 from . import full_run
 
 if TYPE_CHECKING:
-    from rscm.core import GridType, Model, Scenario, Template, TimeAxis
-    from rscm.magicc.model import Inputs, ModelConfig
-    from rscm.spec import ModelSetup, ModelSpec
+    from rscm.core import GridType, Model, Scenario, Template
+    from rscm.spec import ModelSpec
 
 MEMBERS = (0, 126, 444)
-
-
-def member_config(member: int) -> tuple[ModelConfig, Inputs, TimeAxis]:
-    """The configuration of an AR6 member."""
-    run = full_run.load_ar6(member)
-    config, inputs = full.from_magicc7(
-        run.time_axis,
-        full_run.magicc7_emissions(run),
-        parameters=run.parameters,
-        convention=Convention.MAGICC7,
-    )
-    return config, inputs, run.time_axis
-
-
-def setup(member: int) -> ModelSetup:
-    """The setup of an AR6 member, as `full_run.ar6_model` builds it."""
-    return emissions_driven.setup_model(*member_config(member))
 
 
 def assert_same_timeseries(model: Model, expected: Model) -> None:
@@ -61,14 +43,16 @@ def schema(spec: ModelSpec) -> dict[str, tuple[str, GridType]] | None:
 
 
 @pytest.fixture(scope="module")
-def setups() -> list[ModelSetup]:
-    return [setup(member) for member in MEMBERS]
+def specs() -> list[ModelSpec]:
+    return [
+        magicc7.spec(full_run.magicc7_structure(full_run.load_ar6(member)))
+        for member in MEMBERS
+    ]
 
 
-def test_members_share_a_structure(setups):
-    first = setups[0].spec
-    for member in setups[1:]:
-        spec = member.spec
+def test_members_share_a_structure(specs):
+    first = specs[0]
+    for spec in specs[1:]:
         assert list(spec.components) == list(first.components)
         assert all(
             spec.components[label].builder is first.components[label].builder
@@ -98,9 +82,9 @@ def template() -> tuple[ModelSpec, Template, Scenario]:
     }
     structure["natural_emissions"] = magicc7.natural_emissions(structure, emissions)
     spec = magicc7.spec(structure)
-    collection = spec.bind(magicc7.inputs(spec, emissions), run.time_axis).collection()
-    compiled = spec.compile(run.time_axis, PrescribedLayout.of(collection))
-    return spec, compiled, compiled.prepare(collection)
+    data = collection(magicc7.inputs(spec, emissions))
+    compiled = spec.compile(run.time_axis, PrescribedLayout.of(data))
+    return spec, compiled, compiled.prepare(data)
 
 
 def members(
@@ -116,16 +100,16 @@ def members(
     return out
 
 
-def test_members_match_built_models(template):
+def test_members_match_their_own_spec(template):
     for member, model in zip(MEMBERS, members(template, MEMBERS), strict=True):
-        assert_same_timeseries(model, setup(member).run())
+        assert_same_timeseries(model, full_run.ar6_model(member))
 
 
 @pytest.mark.slow
-def test_every_fixture_member_matches_its_built_model(template):
+def test_every_fixture_member_matches_its_own_spec(template):
     ids = full_run.AR6_MEMBERS
     for member, model in zip(ids, members(template, ids), strict=True):
-        assert_same_timeseries(model, setup(member).run())
+        assert_same_timeseries(model, full_run.ar6_model(member))
 
 
 def test_members_set_their_nitrate_pattern(template):

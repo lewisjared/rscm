@@ -1,4 +1,4 @@
-"""The FaIR adapter against setting up each calibrated member on its own."""
+"""The FaIR adapter: members patched onto one spec against each member's own spec."""
 
 from __future__ import annotations
 
@@ -10,13 +10,14 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pandas as pd
 import pytest
+import stages
 
 from rscm.core import ParameterKind, PrescribedLayout
-from rscm.fair import adapter, naming, run_ensemble, setup_model
+from rscm.fair import adapter, naming, run_ensemble
 from rscm.fair.config import species_outputs
 from rscm.fair.ensemble import SCALAR_ATTRIBUTES
 from rscm.fair.loaders import IGNORED_CALIBRATION
-from rscm.spec import Adapter, _changed, _flatten
+from rscm.spec import Adapter, collection
 from rscm.validation import InputValidationError
 
 from .test_fair import (
@@ -57,9 +58,9 @@ def inputs() -> dict[str, Any]:
 @cache
 def compiled(*, scale: bool) -> tuple[adapter.ConfiguredSpec, Template, Scenario]:
     spec = ADAPTER.spec(structure(scale=scale))
-    collection = spec.bind(ADAPTER.inputs(spec, inputs()), spec.time_axis).collection()
-    template = spec.compile(spec.time_axis, PrescribedLayout.of(collection))
-    return spec, template, template.prepare(collection)
+    data = collection(ADAPTER.inputs(spec, inputs()))
+    template = spec.compile(spec.time_axis, PrescribedLayout.of(data))
+    return spec, template, template.prepare(data)
 
 
 def members(*, scale: bool, table: pd.DataFrame = TABLE) -> list[Model]:
@@ -71,25 +72,6 @@ def members(*, scale: bool, table: pd.DataFrame = TABLE) -> list[Model]:
         model.run()
         models.append(model)
     return models
-
-
-def test_spec_matches_setup_model() -> None:
-    run = load(f"calibrated_{SPEC_MEMBER}")
-    spec = ADAPTER.spec(structure(scale=True))
-    expected = setup_model(
-        run.config, inputs(), run.time_axis, scale_prescribed_forcing=True
-    )
-    assert list(spec.components) == list(expected.spec.components)
-    for label, component in spec.components.items():
-        pa = _flatten(dict(component.parameters), "")
-        pb = _flatten(dict(expected.spec.components[label].parameters), "")
-        assert not [k for k in pa.keys() | pb.keys() if _changed(pa.get(k), pb.get(k))]
-    assert spec.lags == expected.spec.lags
-    assert spec.initial_values == expected.spec.initial_values
-    prescribed = ADAPTER.inputs(spec, inputs())
-    assert list(prescribed) == list(expected.prescribed)
-    for name, series in prescribed.items():
-        assert np.array_equal(series.values(), expected.prescribed[name].values())
 
 
 def test_spec_validates() -> None:
@@ -152,9 +134,9 @@ def _assert_patch_matches_rebuild(names: list[str]) -> None:
         model.run()
         config = copy.deepcopy(spec.config)
         accessors[name][1](config, value)
-        expected = setup_model(
+        expected = stages.run_fair(
             config, inputs(), spec.time_axis, scale_prescribed_forcing=True
-        ).run()
+        )
         _assert_same_timeseries(model, expected)
 
 
@@ -170,13 +152,13 @@ def test_every_parameter_patch_matches_rebuild() -> None:
 
 
 @pytest.mark.parametrize("scale", [False, True])
-def test_members_match_setup_model(scale: bool) -> None:
+def test_members_match_their_own_spec(scale: bool) -> None:
     configs = calibration()
     time_axis = load(f"calibrated_{SPEC_MEMBER}").time_axis
     for member, model in zip(TABLE.index, members(scale=scale), strict=True):
-        expected = setup_model(
+        expected = stages.run_fair(
             configs[member], inputs(), time_axis, scale_prescribed_forcing=scale
-        ).run()
+        )
         _assert_same_timeseries(model, expected)
 
 
@@ -237,8 +219,8 @@ def test_nonzero_coefficient_where_the_spec_has_zero() -> None:
     parameter = space.get("erfari_radiative_efficiency[BC]")
     assert parameter is not None
     assert parameter.targets == []
-    collection = spec.bind(ADAPTER.inputs(spec, inputs()), spec.time_axis).collection()
-    template = spec.compile(spec.time_axis, PrescribedLayout.of(collection))
+    data = collection(ADAPTER.inputs(spec, inputs()))
+    template = spec.compile(spec.time_axis, PrescribedLayout.of(data))
     with pytest.raises(ValueError, match=r"erfari_radiative_efficiency\[BC\]"):
         adapter.patches(spec, template, TABLE)
 

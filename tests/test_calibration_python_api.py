@@ -15,9 +15,9 @@ from rscm.calibrate import (
     Bound,
     Chain,
     EnsembleSampler,
+    FunctionRunner,
     GaussianLikelihood,
     LogNormal,
-    ModelRunner,
     Normal,
     Optimiser,
     ParameterSet,
@@ -277,13 +277,13 @@ class TestChain:
         target.add_observation("y", 1.0, 3.5, 0.1)
         target.add_observation("y", 2.0, 5.5, 0.1)
 
-        def model_factory(param_dict):
+        def model_function(param_dict):
             a = param_dict["a"]
             b = param_dict["b"]
             return {"y": {1.0: a + b, 2.0: 2 * a + b}}
 
-        runner = ModelRunner(
-            model_factory=model_factory,
+        runner = FunctionRunner(
+            function=model_function,
             parameter_names=["a", "b"],
             output_variables=["y"],
         )
@@ -385,14 +385,14 @@ class TestChain:
         target.add_observation("y", 1.0, 0.0, 1.0)
 
         # Rejects every proposal, so each walker stays at its own start.
-        def model_factory(param_dict):
+        def model_function(param_dict):
             if param_dict["x"] not in starts:
                 msg = "proposal rejected"
                 raise ValueError(msg)
             return {"y": {1.0: param_dict["x"]}}
 
-        runner = ModelRunner(
-            model_factory=model_factory, parameter_names=["x"], output_variables=["y"]
+        runner = FunctionRunner(
+            function=model_function, parameter_names=["x"], output_variables=["y"]
         )
         sampler = EnsembleSampler(parameters, runner, GaussianLikelihood(), target)
         starts = [float(w) for w in range(sampler.default_n_walkers())]
@@ -422,11 +422,11 @@ class TestChain:
         target = Target()
         target.add_observation("y", 1.0, 0.5, 0.1)
 
-        def model_factory(param_dict):
+        def model_function(param_dict):
             return {"y": {1.0: param_dict["x"]}}
 
-        runner = ModelRunner(
-            model_factory=model_factory, parameter_names=["x"], output_variables=["y"]
+        runner = FunctionRunner(
+            function=model_function, parameter_names=["x"], output_variables=["y"]
         )
 
         likelihood = GaussianLikelihood()
@@ -456,11 +456,11 @@ class TestPointEstimator:
         target = Target()
         target.add_observation("y", 1.0, 2.0, 0.1)
 
-        def model_factory(param_dict):
+        def model_function(param_dict):
             return {"y": {1.0: param_dict["a"]}}
 
-        runner = ModelRunner(
-            model_factory=model_factory, parameter_names=["a"], output_variables=["y"]
+        runner = FunctionRunner(
+            function=model_function, parameter_names=["a"], output_variables=["y"]
         )
 
         likelihood = GaussianLikelihood()
@@ -481,13 +481,13 @@ class TestPointEstimator:
         target.add_observation("y", 1.0, 3.0, 0.1)
         target.add_observation("y", 2.0, 5.0, 0.1)
 
-        def model_factory(param_dict):
+        def model_function(param_dict):
             a = param_dict["a"]
             b = param_dict["b"]
             return {"y": {1.0: a + b, 2.0: 2 * a + b}}
 
-        runner = ModelRunner(
-            model_factory=model_factory,
+        runner = FunctionRunner(
+            function=model_function,
             parameter_names=["a", "b"],
             output_variables=["y"],
         )
@@ -511,11 +511,11 @@ class TestPointEstimator:
         target = Target()
         target.add_observation("y", 1.0, 0.5, 0.1)
 
-        def model_factory(param_dict):
+        def model_function(param_dict):
             return {"y": {1.0: param_dict["x"]}}
 
-        runner = ModelRunner(
-            model_factory=model_factory, parameter_names=["x"], output_variables=["y"]
+        runner = FunctionRunner(
+            function=model_function, parameter_names=["x"], output_variables=["y"]
         )
 
         likelihood = GaussianLikelihood()
@@ -540,11 +540,11 @@ class TestPointEstimator:
         target = Target()
         target.add_observation("y", 1.0, 0.5, 0.1)
 
-        def model_factory(param_dict):
+        def model_function(param_dict):
             return {"y": {1.0: param_dict["x"]}}
 
-        runner = ModelRunner(
-            model_factory=model_factory, parameter_names=["x"], output_variables=["y"]
+        runner = FunctionRunner(
+            function=model_function, parameter_names=["x"], output_variables=["y"]
         )
 
         likelihood = GaussianLikelihood()
@@ -566,11 +566,11 @@ class TestPointEstimator:
         target = Target()
         target.add_observation("y", 1.0, 0.5, 0.1)
 
-        def model_factory(param_dict):
+        def model_function(param_dict):
             return {"y": {1.0: param_dict["x"]}}
 
-        runner = ModelRunner(
-            model_factory=model_factory, parameter_names=["x"], output_variables=["y"]
+        runner = FunctionRunner(
+            function=model_function, parameter_names=["x"], output_variables=["y"]
         )
 
         likelihood = GaussianLikelihood()
@@ -590,31 +590,31 @@ class TestPointEstimator:
 
 
 class TestModelRunner:
-    """Test ModelRunner Python wrapper."""
+    """Test FunctionRunner Python wrapper."""
 
     def test_creation(self):
-        """Test ModelRunner creation."""
+        """Test FunctionRunner creation."""
 
-        def model_factory(param_dict):
+        def model_function(param_dict):
             return {"y": {1.0: param_dict["x"]}}
 
-        runner = ModelRunner(
-            model_factory=model_factory, parameter_names=["x"], output_variables=["y"]
+        runner = FunctionRunner(
+            function=model_function, parameter_names=["x"], output_variables=["y"]
         )
 
         assert runner is not None
 
     def test_run_via_estimator(self):
-        """Test that ModelRunner works via PointEstimator."""
-        # ModelRunner doesn't have a public run() method;
+        """Test that FunctionRunner works via PointEstimator."""
+        # FunctionRunner doesn't have a public run() method;
         # it's used internally by PointEstimator and EnsembleSampler
 
-        def model_factory(param_dict):
+        def model_function(param_dict):
             x = param_dict["x"]
             return {"y": {1.0: x, 2.0: 2 * x}}
 
-        runner = ModelRunner(
-            model_factory=model_factory, parameter_names=["x"], output_variables=["y"]
+        runner = FunctionRunner(
+            function=model_function, parameter_names=["x"], output_variables=["y"]
         )
 
         parameters = ParameterSet()
@@ -637,8 +637,8 @@ class TestModelRunner:
             msg = "Model failed"
             raise ValueError(msg)
 
-        runner = ModelRunner(
-            model_factory=failing_model, parameter_names=["x"], output_variables=["y"]
+        runner = FunctionRunner(
+            function=failing_model, parameter_names=["x"], output_variables=["y"]
         )
 
         # Should propagate the error
@@ -679,11 +679,11 @@ class TestEnsembleSampler:
         target = Target()
         target.add_observation("y", 1.0, 0.5, 0.1)
 
-        def model_factory(param_dict):
+        def model_function(param_dict):
             return {"y": {1.0: param_dict["x"]}}
 
-        runner = ModelRunner(
-            model_factory=model_factory, parameter_names=["x"], output_variables=["y"]
+        runner = FunctionRunner(
+            function=model_function, parameter_names=["x"], output_variables=["y"]
         )
 
         likelihood = GaussianLikelihood()
@@ -699,11 +699,11 @@ class TestEnsembleSampler:
         target = Target()
         target.add_observation("y", 1.0, 0.5, 0.1)
 
-        def model_factory(param_dict):
+        def model_function(param_dict):
             return {"y": {1.0: param_dict["x"]}}
 
-        runner = ModelRunner(
-            model_factory=model_factory, parameter_names=["x"], output_variables=["y"]
+        runner = FunctionRunner(
+            function=model_function, parameter_names=["x"], output_variables=["y"]
         )
 
         likelihood = GaussianLikelihood()
@@ -721,11 +721,11 @@ class TestEnsembleSampler:
         target = Target()
         target.add_observation("y", 1.0, 0.5, 0.1)
 
-        def model_factory(param_dict):
+        def model_function(param_dict):
             return {"y": {1.0: param_dict["x"]}}
 
-        runner = ModelRunner(
-            model_factory=model_factory, parameter_names=["x"], output_variables=["y"]
+        runner = FunctionRunner(
+            function=model_function, parameter_names=["x"], output_variables=["y"]
         )
 
         likelihood = GaussianLikelihood()
@@ -759,15 +759,15 @@ class TestEnsembleSampler:
             assert chain2.n_iterations == 30
 
 
-def _sampler_with_factory(model_factory):
+def _sampler_with_function(model_function):
     parameters = ParameterSet()
     parameters.add("x", Uniform(0.0, 1.0))
 
     target = Target()
     target.add_observation("y", 1.0, 0.5, 0.1)
 
-    runner = ModelRunner(
-        model_factory=model_factory, parameter_names=["x"], output_variables=["y"]
+    runner = FunctionRunner(
+        function=model_function, parameter_names=["x"], output_variables=["y"]
     )
     return EnsembleSampler(parameters, runner, GaussianLikelihood(), target)
 
@@ -776,18 +776,18 @@ class TestSamplerErrors:
     """Failures that must reach the caller rather than produce a useless chain."""
 
     def test_every_initial_walker_failing_raises(self):
-        def model_factory(param_dict):
+        def model_function(param_dict):
             msg = "solver diverged"
             raise RuntimeError(msg)
 
-        sampler = _sampler_with_factory(model_factory)
+        sampler = _sampler_with_function(model_function)
 
         with pytest.raises(ValueError, match="solver diverged"):
             sampler.run(10, WalkerInit.from_prior())
 
     @pytest.mark.parametrize("exception", [RuntimeError, KeyboardInterrupt])
     def test_progress_callback_exception_stops_run(self, exception):
-        sampler = _sampler_with_factory(lambda p: {"y": {1.0: p["x"]}})
+        sampler = _sampler_with_function(lambda p: {"y": {1.0: p["x"]}})
         calls = []
 
         def callback(info):
@@ -800,7 +800,7 @@ class TestSamplerErrors:
         assert calls == [0]
 
     def test_checkpoint_progress_callback_exception_stops_run(self, tmp_path):
-        sampler = _sampler_with_factory(lambda p: {"y": {1.0: p["x"]}})
+        sampler = _sampler_with_function(lambda p: {"y": {1.0: p["x"]}})
 
         def callback(info):
             msg = "stop here"
@@ -817,14 +817,14 @@ class TestSamplerErrors:
             )
 
     def test_random_search_reports_underlying_error(self):
-        def model_factory(param_dict):
+        def model_function(param_dict):
             msg = "solver diverged"
             raise RuntimeError(msg)
 
         parameters = ParameterSet()
         parameters.add("x", Uniform(0.0, 1.0))
-        runner = ModelRunner(
-            model_factory=model_factory, parameter_names=["x"], output_variables=["y"]
+        runner = FunctionRunner(
+            function=model_function, parameter_names=["x"], output_variables=["y"]
         )
         estimator = PointEstimator(parameters, runner, GaussianLikelihood(), Target())
 

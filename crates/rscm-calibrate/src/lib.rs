@@ -100,7 +100,7 @@ mod test_support;
 
 pub use distribution::{Bound, Distribution, LogNormal, Normal, Uniform};
 pub use likelihood::{GaussianLikelihood, LikelihoodFn, ModelOutput, VariableOutput};
-pub use model_runner::{DefaultModelRunner, ModelRunner};
+pub use model_runner::ModelRunner;
 pub use optimiser::{OptimisationResult, Optimiser};
 pub use parameter_set::ParameterSet;
 pub use point_estimator::PointEstimator;

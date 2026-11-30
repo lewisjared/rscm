@@ -9,7 +9,7 @@ use crate::python::timeseries_collection::{extract_timeseries_data, PyTimeseries
 use crate::python::{value_error, PyRustComponent};
 use crate::schema::VariableSchema;
 use crate::timeseries::{FloatValue, Time};
-use pyo3::exceptions::{PyException, PyRuntimeError, PyUserWarning, PyValueError};
+use pyo3::exceptions::{PyRuntimeError, PyUserWarning, PyValueError};
 use pyo3::prelude::*;
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -551,64 +551,4 @@ impl<T> MaybeWithUnit<T> {
             Self::Bare(value) => (value, None),
         }
     }
-}
-
-/// Build and run each builder from an iterable in parallel, starting each run as its builder arrives.
-///
-/// Raises the iterable's own error, then ValueError if a builder fails, then RuntimeError
-/// if a run fails.
-#[pyfunction]
-#[pyo3(name = "run_builders", signature = (builders, *, n_threads = None, pool = None))]
-pub fn py_run_builders(
-    py: Python<'_>,
-    builders: &Bound<'_, PyAny>,
-    n_threads: Option<usize>,
-    pool: Option<PyRef<'_, PyThreadPool>>,
-) -> PyResult<Vec<PyModel>> {
-    let pool = resolve_pool(n_threads, pool.as_deref())?;
-    let iterator = builders.try_iter()?.unbind();
-    let mut source_error = None;
-    // The iterator takes the GIL per item, so Python components in running models can take it
-    // in between, and the wait for the last runs happens without it.
-    let results = py.detach(|| {
-        let source = std::iter::from_fn(|| {
-            Python::attach(|py| {
-                let item = iterator.bind(py).clone().next()?;
-                let builder = item
-                    .and_then(|item| Ok(item.cast::<PyModelBuilder>()?.try_borrow()?.0.clone()));
-                builder.map_err(|e| source_error = Some(e)).ok()
-            })
-        });
-        pool.map_each(source, |_, builder: ModelBuilder| {
-            model::build_and_run(&builder)
-        })
-    });
-    // Interrupts come first, from the iterable and then from any model, ahead of ordinary errors.
-    if let Some(err) = source_error.take_if(|e| !e.is_instance_of::<PyException>(py)) {
-        return Err(err);
-    }
-    let mut results = results;
-    if let Some(i) = results.iter().position(|r| {
-        matches!(
-            r,
-            Err(RSCMError::Interrupt(_)) | Ok((_, _, Err(RSCMError::Interrupt(_))))
-        )
-    }) {
-        if let Err(err) | Ok((_, _, Err(err))) = results.swap_remove(i) {
-            return Err(err.into());
-        }
-    }
-    if let Some(err) = source_error {
-        return Err(err);
-    }
-    let built = all_ok(results, "build", PyValueError::new_err::<String>)?;
-    let mut runs = Vec::with_capacity(built.len());
-    let mut models = Vec::with_capacity(built.len());
-    for (model, warnings, run) in built {
-        warn_all(py, &warnings)?;
-        runs.push(run);
-        models.push(PyModel(model));
-    }
-    all_ok(runs, "run", PyRuntimeError::new_err::<String>)?;
-    Ok(models)
 }

@@ -155,13 +155,14 @@ import pandas as pd
 
 from rscm.core import PrescribedLayout
 from rscm.fair import adapter
+from rscm.spec import collection
 
 spec = adapter.spec(
     {"config": config, "time_axis": time_axis, "scale_prescribed_forcing": True}
 )
-collection = spec.bind(adapter.inputs(spec, inputs), time_axis).collection()
-template = spec.compile(time_axis, PrescribedLayout.of(collection))
-scenario = template.prepare(collection)
+data = collection(adapter.inputs(spec, inputs))
+template = spec.compile(time_axis, PrescribedLayout.of(data))
+scenario = template.prepare(data)
 table = pd.read_csv("calibrated_constrained_parameters.csv", index_col=0)
 models = [template.instantiate(scenario, p) for p in adapter.patches(spec, template, table)]
 ```
@@ -190,23 +191,18 @@ model = rscm.run_one(adapter, {"config": config, "time_axis": time_axis}, inputs
 
 ## Inspecting a model before building
 
-`setup_model` returns a `rscm.spec.ModelSetup`:
-the components with their parameters, FaIR's lags, the initial values and the prescribed data.
+`adapter.spec` returns the model as data:
+the components with their parameters, FaIR's lags and the initial values.
 
 ```python
-from rscm.fair import setup_model
-from rscm.spec import diff
-
-setup = setup_model(config, inputs, time_axis)
-print(setup)
-setup.spec.components["EnergyBalance"].parameters
-setup.prescribed_inputs()  # inputs no component produces, and whether each is supplied
-model = setup.run()
+spec = adapter.spec({"config": config, "time_axis": time_axis})
+print(spec.describe())
+spec.components["EnergyBalance"].parameters
+spec.builder(time_axis).prescribed_inputs()  # inputs no component produces
 ```
 
-`diff(setup, other)` shows what changes between two setups,
-such as the species parameters and inputs that switch when a gas becomes concentration-driven.
-`setup.build()` returns the unrun model and `setup.run()` the run one.
+`spec.diff(other)` shows what changes between two specs,
+such as the species parameters that switch when a gas becomes concentration-driven.
 
 ## Other climate components
 

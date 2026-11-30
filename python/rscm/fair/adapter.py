@@ -7,9 +7,9 @@ and `patches` makes one patch per row of fair-calibrate's posterior CSV.
 
 >>> structure = {"config": config, "time_axis": time_axis}
 >>> spec = adapter.spec(structure)
->>> collection = spec.bind(adapter.inputs(spec, inputs), time_axis).collection()
->>> template = spec.compile(time_axis, PrescribedLayout.of(collection))
->>> scenario = template.prepare(collection)
+>>> data = rscm.spec.collection(adapter.inputs(spec, inputs))
+>>> template = spec.compile(time_axis, PrescribedLayout.of(data))
+>>> scenario = template.prepare(data)
 >>> table = pd.read_csv("calibrated_constrained_parameters.csv", index_col=0)
 >>> patches = adapter.patches(spec, template, table)
 >>> members = [template.instantiate(scenario, patch) for patch in patches]
@@ -92,12 +92,19 @@ class ConfiguredSpec(ModelSpec):
 
 
 def spec(structure: Mapping[str, Any]) -> ConfiguredSpec:
-    """Return the spec `setup_model` builds for a configuration, without inputs.
+    """Return the spec of a FaIR configuration, without inputs.
 
     ``structure`` holds the ``config``, the ``time_axis``
-    and ``scale_prescribed_forcing``, false by default, as `setup_model` takes them.
+    and ``scale_prescribed_forcing``, false by default.
+    ``time_axis`` has a step starting at each FaIR timebound,
+    `TimeAxis.from_values(timebounds)`.
+    FaIR ignores `forcing_scale` for prescribed forcing.
+    ``scale_prescribed_forcing`` applies it to the unscaled inputs
+    in ForcingAggregation, as fair-calibrate does outside FaIR.
+
     Raises `ValueError` for a missing or unknown key,
-    and `InputValidationError` as `setup_model` does for the configuration.
+    and `InputValidationError` for an invalid configuration,
+    see `rscm.fair.validation`.
     """
     unknown = sorted(set(structure) - set(STRUCTURE_KEYS))
     if unknown:
@@ -130,9 +137,12 @@ def inputs(
 ) -> dict[str, Prescribed]:
     """Return a scenario's prescribed series on the spec's time axis.
 
-    ``scenario`` maps each prescribed variable to its values and unit,
-    as `setup_model` takes them.
-    Raises `InputValidationError` as `setup_model` does for the inputs.
+    ``scenario`` maps each prescribed variable to its values and unit.
+    Emissions are FaIR timepoint values, one per step.
+    Prescribed concentrations and forcing are FaIR timebound values.
+    Raises `InputValidationError` for invalid inputs, see `rscm.fair.validation`.
+    Emissions so negative that a CO2, CH4 or N2O concentration reaches zero
+    give NaN forcing, as in FaIR, and only show in the run.
     """
     fair = _fair(spec)
     v = Validator()

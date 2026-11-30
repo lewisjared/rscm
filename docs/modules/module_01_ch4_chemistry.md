@@ -23,7 +23,7 @@ whose oxidation adds CO2 to fossil emissions.
   check the CH4 concentration, and `test_coupled_run` the CO2 that oxidation adds.
   `tests/test_magicc_full.py` checks the budget-closing natural emissions,
   and `tests/test_magicc_validation.py::test_ch4_lifetimes_reach_every_component`
-  that `from_magicc7` gives both components the same lifetimes.
+  that the translation gives both components the same lifetimes.
   Both Rust files have unit tests, including MAGICC7's first emissions-driven year.
 
 ## Equations

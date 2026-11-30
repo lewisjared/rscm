@@ -9,8 +9,8 @@ import pytest
 
 from rscm.calibrate import (
     EnsembleSampler,
+    FunctionRunner,
     GaussianLikelihood,
-    ModelRunner,
     Optimiser,
     ParameterSet,
     PointEstimator,
@@ -121,7 +121,7 @@ class TwoLayer:
         return make_space()
 
 
-def factory_runner(template, scenario):
+def function_runner(template, scenario):
     def run(parameters):
         patch = Patch(components={"Climate": two_layer(**parameters)})
         model = template.instantiate(scenario, patch)
@@ -135,7 +135,7 @@ def factory_runner(template, scenario):
             }
         }
 
-    return ModelRunner(run, NAMES, [TEMPERATURE])
+    return FunctionRunner(run, NAMES, [TEMPERATURE])
 
 
 def calibration():
@@ -171,8 +171,8 @@ def assert_same_chain(actual, expected):
         assert a.tobytes() == e.tobytes()
 
 
-def test_chain_matches_the_factory_runner(template, scenario, space):
-    expected = sample(factory_runner(template, scenario))
+def test_chain_matches_the_function_runner(template, scenario, space):
+    expected = sample(function_runner(template, scenario))
     assert np.isfinite(expected[1]).all()
     assert_same_chain(sample(runner(template, scenario, space, n_threads=2)), expected)
 
@@ -202,7 +202,7 @@ def test_thread_count_does_not_change_the_chain(template, scenario, space):
     assert_same_chain(four, one)
 
 
-def test_point_estimate_matches_the_factory_runner(template, scenario, space):
+def test_point_estimate_matches_the_function_runner(template, scenario, space):
     def optimise(runner):
         parameters, likelihood, target = calibration()
         estimator = PointEstimator(parameters, runner, likelihood, target)
@@ -210,7 +210,7 @@ def test_point_estimate_matches_the_factory_runner(template, scenario, space):
         return result.best_parameters, result.best_log_likelihood
 
     assert optimise(runner(template, scenario, space)) == optimise(
-        factory_runner(template, scenario)
+        function_runner(template, scenario)
     )
 
 

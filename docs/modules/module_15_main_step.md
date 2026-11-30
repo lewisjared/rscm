@@ -18,7 +18,7 @@ The climate module runs monthly substeps inside the year.
 
 - **Component**: `Model`, built with `rscm.core.ModelBuilder`.
   `rscm.magicc.emissions_driven` and `rscm.magicc.concentration_driven` assemble the MAGICC7 chain,
-  and `rscm.magicc.full.from_magicc7` configures it with MAGICC7's defaults.
+  and `rscm.magicc.full.translate_configuration` configures it with MAGICC7's defaults.
 - **Source**: `python/rscm/magicc/model.py` for the chain, `python/rscm/magicc/full.py` for the translation,
   and `crates/rscm-core/src/model/` for the model.
 - **Status**: Implemented. See the [status table](README.md#rscm-implementation-status).
@@ -232,7 +232,7 @@ Updated once a year, for the next year's index:
 ## Differences from MAGICC7
 
 - The last year runs 12 substeps where MAGICC7 runs 11 (see [time conventions](time_conventions.md)).
-- `from_magicc7` supports only `co2_plantboxresp_method` 2.
+- The translation supports only `co2_plantboxresp_method` 2.
 
 ## References
 

@@ -15,11 +15,11 @@ from rscm._lib.calibrate import (
     Chain,
     # MCMC ensemble sampling
     EnsembleSampler,
+    # Model runners
+    FunctionRunner,
     # Likelihood computation
     GaussianLikelihood,
     LogNormal,
-    # Model runner interface
-    ModelRunner,
     Normal,
     # Observations and targets
     Observation,
@@ -74,11 +74,11 @@ __all__ = [
     "Chain",
     # MCMC
     "EnsembleSampler",
+    # Model runners
+    "FunctionRunner",
     # Likelihood
     "GaussianLikelihood",
     "LogNormal",
-    # Model runner
-    "ModelRunner",
     "Normal",
     # Observations
     "Observation",

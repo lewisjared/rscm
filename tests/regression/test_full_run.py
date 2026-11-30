@@ -16,6 +16,7 @@ import numpy.testing as npt
 import pytest
 import stages
 
+import rscm
 from regression import full_run
 from rscm._lib.magicc import (
     ClimateUDEBBuilder,
@@ -28,7 +29,7 @@ from rscm._lib.magicc import (
 )
 from rscm.core import VariableRole
 from rscm.interop import from_inputs
-from rscm.magicc import emissions_driven, full, magicc7
+from rscm.magicc import full, magicc7
 from rscm.magicc import prescribed as pr
 from rscm.names import (
     EFFICACY_ADJUSTED_ERF,
@@ -40,7 +41,6 @@ from rscm.names import (
     LIFETIME_CH4_OH,
     SECTORS,
     SURFACE_AIR_TEMPERATURE_CHANGE,
-    Convention,
 )
 
 
@@ -485,19 +485,13 @@ def test_ar6_member(member):
     _assert_total_erf(model, run)
 
 
-def test_from_magicc7_fixes_bugs():
+def test_translation_fixes_bugs():
     """Fixing the MAGICC7 bugs switches each off and moves the member it affects."""
     run = full_run.load_ar6(444)
     parameters = {**run.parameters, "out_sealevel": 1}
-    emissions = full_run.magicc7_emissions(run)
-    config, inputs = full.from_magicc7(
-        run.time_axis,
-        emissions,
-        parameters=parameters,
-        convention=Convention.MAGICC7,
-        bugs=(),
-    )
-    components = config["components"]
+    structure = full_run.magicc7_structure(run, parameters=parameters, bugs=())
+    spec = magicc7.spec(structure)
+    components = {k: c.parameters for k, c in spec.components.items()}
     assert not components["ClimateUDEB"]["include_unset_lamcalc_error"]
     assert not components["ForcingAggregation"]["climate"][
         "include_unset_lamcalc_error"
@@ -506,7 +500,9 @@ def test_from_magicc7_fixes_bugs():
         "include_response_overflow": False,
         "include_early_release": False,
     }
-    fixed = emissions_driven.setup_model(config, inputs, run.time_axis).run()
+    fixed = rscm.run_one(
+        magicc7, structure, full_run.magicc7_emissions(run), run.time_axis
+    )
 
     def temperature(model):
         series = model.timeseries().get_four_box_timeseries_by_name(
@@ -519,7 +515,7 @@ def test_from_magicc7_fixes_bugs():
     )
 
 
-def test_from_magicc7_reads_no_files_given_input_files(monkeypatch):
+def test_translation_reads_no_files_given_input_files(monkeypatch):
     """Loaded inputs reproduce the default run without reading a file."""
     run = full_run.load_default()
     inputs = full.load_inputs()
@@ -529,13 +525,10 @@ def test_from_magicc7_reads_no_files_given_input_files(monkeypatch):
         pytest.fail(f"read {path}")
 
     monkeypatch.setattr(full.pr, "read_input", no_reads)
-    config, prescribed = full.from_magicc7(
-        run.time_axis,
-        full_run.magicc7_emissions(run),
-        input_files=inputs,
-        convention=Convention.MAGICC7,
+    structure = full_run.magicc7_structure(run, parameters={}, input_files=inputs)
+    result = rscm.run_one(
+        magicc7, structure, full_run.magicc7_emissions(run), run.time_axis
     )
-    result = emissions_driven.setup_model(config, prescribed, run.time_axis).run()
     for name in ("Atmospheric Concentrations|CO2", ERF):
         npt.assert_array_equal(
             full_run.output(result, name),
@@ -544,7 +537,7 @@ def test_from_magicc7_reads_no_files_given_input_files(monkeypatch):
         )
 
 
-def test_from_magicc7_zero_nitrate_factor():
+def test_translation_zero_nitrate_factor():
     """A zero nitrate factor keeps the cloud forcing and regional patterns finite."""
     run = full_run.load_default()
     parameters = {
@@ -552,13 +545,10 @@ def test_from_magicc7_zero_nitrate_factor():
         "rf_no3t_dir_apply": 2,
         "rf_no3t_dir_factor": 0.0,
     }
-    config, inputs = full.from_magicc7(
-        run.time_axis,
-        full_run.magicc7_emissions(run),
-        parameters=parameters,
-        convention=Convention.MAGICC7,
+    structure = full_run.magicc7_structure(run, parameters=parameters)
+    model = rscm.run_one(
+        magicc7, structure, full_run.magicc7_emissions(run), run.time_axis
     )
-    model = emissions_driven.setup_model(config, inputs, run.time_axis).run()
 
     temperature = model.timeseries().get_four_box_timeseries_by_name(
         SURFACE_AIR_TEMPERATURE_CHANGE

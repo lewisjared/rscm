@@ -14,12 +14,12 @@ import pytest
 
 from rscm.core import TimeAxis
 from rscm.fair import (
+    adapter,
     components,
     load_config,
     naming,
     read_calibration,
     run_ensemble,
-    setup_model,
 )
 from rscm.fair.config import linear_drivers
 from rscm.fair.validation import validate
@@ -350,15 +350,21 @@ def test_missing_input(config: dict[str, Any]) -> None:
     assert _issues(config, inputs) == {(IssueKind.MISSING, "Emissions|BC")}
 
 
-def test_setup_model_validates(config: dict[str, Any]) -> None:
-    config["climate"]["ocean_heat_capacity"] = [8.0, math.nan, 100.0]
+def test_adapter_validates(config: dict[str, Any]) -> None:
+    spec = adapter.spec({"config": config, "time_axis": _time_axis()})
     inputs = _inputs(config)
     del inputs["Emissions|BC"]
     with pytest.raises(InputValidationError) as info:
-        setup_model(config, inputs, _time_axis())
+        adapter.inputs(spec, inputs)
+    assert [(i.kind, i.location) for i in info.value.issues] == [
+        (IssueKind.MISSING, "Emissions|BC"),
+    ]
+
+    config["climate"]["ocean_heat_capacity"] = [8.0, math.nan, 100.0]
+    with pytest.raises(InputValidationError) as info:
+        adapter.spec({"config": config, "time_axis": _time_axis()})
     assert [(i.kind, i.location) for i in info.value.issues] == [
         (IssueKind.NON_FINITE, "climate.ocean_heat_capacity"),
-        (IssueKind.MISSING, "Emissions|BC"),
     ]
 
 
@@ -366,11 +372,10 @@ def test_scaled_prescribed_forcing_needs_a_finite_scale(
     config: dict[str, Any],
 ) -> None:
     _species(config, "Solar")["forcing_scale"] = math.nan
-    setup_model(config, _inputs(config), _time_axis())
+    structure = {"config": config, "time_axis": _time_axis()}
+    adapter.spec(structure)
     with pytest.raises(InputValidationError) as info:
-        setup_model(
-            config, _inputs(config), _time_axis(), scale_prescribed_forcing=True
-        )
+        adapter.spec({**structure, "scale_prescribed_forcing": True})
     assert [(i.kind, i.location) for i in info.value.issues] == [
         (IssueKind.NON_FINITE, "Solar.forcing_scale"),
     ]

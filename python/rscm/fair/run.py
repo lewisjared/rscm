@@ -1,4 +1,4 @@
-"""Set up FaIR configurations as RSCM models."""
+"""The spec and prescribed series of a FaIR configuration, for `rscm.fair.adapter`."""
 
 from __future__ import annotations
 
@@ -15,9 +15,8 @@ from rscm.fair.config import (
     initial_values,
     lags,
 )
-from rscm.fair.validation import validate
 from rscm.interop import from_inputs
-from rscm.spec import ModelSetup, ModelSpec
+from rscm.spec import ModelSpec
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -55,51 +54,8 @@ def prescribed_forcing_scales(config: FairConfig) -> dict[str, float]:
     }
 
 
-def setup_model(
-    config: FairConfig,
-    inputs: Mapping[str, tuple[ArrayLike, str]],
-    time_axis: TimeAxis,
-    *,
-    scale_prescribed_forcing: bool = False,
-) -> ModelSetup:
-    """Return the setup of a FaIR configuration, ready to inspect and build.
-
-    `inputs` maps each prescribed variable to its values and unit.
-    Emissions are FaIR timepoint values, one per step.
-    Prescribed concentrations and forcing are FaIR timebound values.
-    `time_axis` has a step starting at each FaIR timebound,
-    `TimeAxis.from_values(timebounds)`.
-
-    FaIR ignores `forcing_scale` for prescribed forcing.
-    `scale_prescribed_forcing` applies it to the unscaled inputs in ForcingAggregation,
-    as fair-calibrate does outside FaIR.
-    Raises an `InputValidationError` before building anything
-    if the configuration or inputs are invalid, see `rscm.fair.validation`.
-    Emissions so negative that a CO2, CH4 or N2O concentration reaches zero
-    give NaN forcing, as in FaIR, and only show in the run.
-    """
-    validate(
-        config, inputs, time_axis, scale_prescribed_forcing=scale_prescribed_forcing
-    )
-    return _setup_model(
-        config, inputs, time_axis, scale_prescribed_forcing=scale_prescribed_forcing
-    )
-
-
-def _setup_model(
-    config: FairConfig,
-    inputs: Mapping[str, tuple[ArrayLike, str]],
-    time_axis: TimeAxis,
-    *,
-    scale_prescribed_forcing: bool,
-) -> ModelSetup:
-    """`setup_model` for a configuration and inputs that are already validated."""
-    spec = model_spec(config, scale_prescribed_forcing=scale_prescribed_forcing)
-    return spec.bind(prescribe(inputs, time_axis), time_axis)
-
-
 def model_spec(config: FairConfig, *, scale_prescribed_forcing: bool) -> ModelSpec:
-    """Return the spec of a validated configuration, see `setup_model`."""
+    """Return the spec of a validated configuration, see `rscm.fair.adapter.spec`."""
     return ModelSpec(
         components=_component_specs(
             config,
@@ -115,7 +71,10 @@ def model_spec(config: FairConfig, *, scale_prescribed_forcing: bool) -> ModelSp
 def prescribe(
     inputs: Mapping[str, tuple[ArrayLike, str]], time_axis: TimeAxis
 ) -> dict[str, Prescribed]:
-    """Return validated inputs as series on the timebounds, see `setup_model`."""
+    """Return validated inputs as series on the timebounds.
+
+    See `rscm.fair.adapter.inputs`.
+    """
     n_timebounds = len(time_axis)
     prescribed = {
         name: (_on_timebounds(name, values, n_timebounds), unit)

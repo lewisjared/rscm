@@ -15,7 +15,7 @@ and for prescribed data alike.
   into a [TimeseriesCollection][rscm.core.TimeseriesCollection],
   which `ModelBuilder.with_prescribed_collection` takes.
 - [to_inputs][rscm.interop.to_inputs] gives the `(values, unit)` inputs
-  of `rscm.magicc` and `rscm.fair` `setup_model`,
+  that `rscm.magicc.model.prescribe` and `rscm.fair.adapter.inputs` take,
   and [from_inputs][rscm.interop.from_inputs] reads them into a collection.
 
 A scalar variable has the region `World`.
@@ -614,7 +614,7 @@ def to_inputs(
     data: pd.DataFrame | TimeseriesCollection, time_axis: TimeAxis
 ) -> dict[str, tuple[NDArray[np.float64], str]]:
     """
-    Return the `(values, unit)` inputs of `rscm.magicc` and `rscm.fair` `setup_model`.
+    Return `(values, unit)` inputs, as `rscm.fair.adapter.inputs` takes them.
 
     Each series is interpolated with its strategy onto `time_axis`,
     with one value per step start, and four or two columns for a grid variable.

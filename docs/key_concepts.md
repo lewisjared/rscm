@@ -147,12 +147,12 @@ model = (
 ).build()
 ```
 
-### Model Specs and Setups
+### Model Specs
 
 A [`ModelSpec`][rscm.spec.ModelSpec] describes the same model as data before anything is built:
 each component as its builder and parameters, the lags, initial values and grid weights.
-Binding prescribed data and a time axis gives a [`ModelSetup`][rscm.spec.ModelSetup],
-which prints a summary and lists the inputs nothing supplies.
+`spec.describe()` summarises it, and `spec.builder(time_axis).prescribed_inputs()`
+lists the inputs no component produces.
 Compiling the spec gives a [`Template`][rscm.core.Template], planned once for many members.
 The template prepares each scenario's data once,
 and instantiates a member from a prepared scenario and a [`Patch`][rscm.core.Patch].
@@ -177,7 +177,7 @@ from rscm.core import (
     TimeAxis,
     Timeseries,
 )
-from rscm.spec import ComponentSpec, Lag, ModelSpec
+from rscm.spec import ComponentSpec, Lag, ModelSpec, collection
 from rscm.two_layer import TwoLayerBuilder
 
 time_axis = TimeAxis.from_values(np.arange(1850.0, 2101.0))
@@ -204,15 +204,12 @@ spec = ModelSpec(
         "Ocean Temperature|Layer 2": 0.0,
     },
 )
-setup = spec.bind(
-    {"Emissions|CO2": emissions, "Effective Radiative Forcing": forcing}, time_axis
-)
-print(setup)
-setup.prescribed_inputs()  # inputs no component produces, and whether each is supplied
+print(spec.describe())
+spec.builder(time_axis).prescribed_inputs()  # inputs no component produces
 
-collection = setup.collection()
-template = spec.compile(time_axis, PrescribedLayout.of(collection))
-scenario = template.prepare(collection)
+data = collection({"Emissions|CO2": emissions, "Effective Radiative Forcing": forcing})
+template = spec.compile(time_axis, PrescribedLayout.of(data))
+scenario = template.prepare(data)
 space = ParameterSpace(
     [
         Parameter(
@@ -232,7 +229,7 @@ and a Python component class gets them as keyword arguments.
 An [adapter][rscm.spec.Adapter], such as `rscm.magicc.magicc7` or `rscm.fair.adapter`,
 gives the spec of a packaged model's configuration, its parameter space and each scenario's prescribed data,
 so a packaged model and a hand-written one are explored the same way.
-`rscm.spec.diff` shows what differs between two setups.
+`spec.diff(other)` shows what differs between two specs.
 `rscm.run_one(adapter, structure, inputs, time_axis)` runs one member of an adapter through these stages
 and returns the model.
 `rscm.run_ensemble` runs a table of members in several scenarios on one thread pool,
@@ -425,8 +422,6 @@ Python components hold the GIL while they solve, so models with Python component
 `run_models` runs every model even when one fails,
 then raises `RuntimeError` naming the first that failed.
 In Rust, `rscm_core::model::build_models` and `run_models` return one result per model.
-`rscm_core::model::run_each` streams builders from an iterator onto a `Pool`,
-and passes each run model, or its error, to a function on the worker thread.
 
 ### Prescribed vs Modelled Variables
 

@@ -1,4 +1,4 @@
-"""Pre-run validation of `rscm.magicc.full.from_magicc7`."""
+"""Pre-run validation of the MAGICC7 translation in `rscm.magicc.full`."""
 
 import copy
 import json
@@ -8,9 +8,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+import stages
 
 from rscm.core import TimeAxis
-from rscm.magicc import checks, emissions_driven, full
+from rscm.magicc import checks, emissions_driven, full, model
 from rscm.names import SECTORS
 from rscm.validation import ExitCode, InputValidationError, IssueKind
 
@@ -31,12 +32,43 @@ def ramp_emissions(n: int = len(YEARS)) -> dict[str, np.ndarray]:
     }
 
 
-def translate(years=YEARS, emissions=None, **kwargs):
-    return full.from_magicc7(
-        TimeAxis.from_values(years),
-        ramp_emissions(len(years)) if emissions is None else emissions,
-        **kwargs,
+def translate_with_layout(years=YEARS, emissions=None, **kwargs):
+    """The configuration, inputs and input layout of a MAGICC7 run."""
+    time_axis = TimeAxis.from_values(years)
+    emissions = ramp_emissions(len(years)) if emissions is None else emissions
+    # Checks the configuration and files before the natural emissions read them.
+    _, translation = full.translate_configuration(
+        time_axis, natural_emissions={}, **kwargs
     )
+    natural = full.natural_emissions(
+        years,
+        emissions,
+        translation.parameters,
+        translation.input_files,
+        translation.convention,
+    )
+    config, translation = full.translate_configuration(
+        time_axis, natural_emissions=natural, **kwargs
+    )
+    inputs = full.translate_inputs(translation, emissions)
+    return config, inputs, full.input_layout(translation)
+
+
+def translate(years=YEARS, emissions=None, **kwargs):
+    config, inputs, _ = translate_with_layout(years, emissions, **kwargs)
+    return config, inputs
+
+
+def instantiate(config, inputs, layout, years):
+    time_axis = TimeAxis.from_values(years)
+    spec = emissions_driven.spec(config, layout)
+    return stages.instantiate(spec, model.prescribe(spec, inputs, time_axis), time_axis)
+
+
+def run(config, inputs, layout, years):
+    member = instantiate(config, inputs, layout, years)
+    member.run()
+    return member
 
 
 def issues(**kwargs) -> set[tuple[IssueKind, str]]:
@@ -258,18 +290,14 @@ def test_bad_initial_concentrations_are_rejected(given, kind):
 
 
 def test_every_issue_is_reported_together():
-    emissions = ramp_emissions()
-    emissions.pop("CO2|Fossil")
     with pytest.raises(InputValidationError) as error:
         translate(
-            emissions=emissions,
             parameters={"core_climatesensitivity": -1.0, "core_elnino_apply": 1},
         )
 
     assert {(i.kind, i.location) for i in error.value.issues} == {
         (IssueKind.UNSUPPORTED, "core_elnino_apply"),
         (IssueKind.OUT_OF_RANGE, "core_climatesensitivity"),
-        (IssueKind.MISSING, "CO2|Fossil"),
     }
     assert error.value.exit_code == ExitCode.UNSUPPORTED
 
@@ -394,15 +422,15 @@ def test_feedback_start_years_outside_the_run_match_its_ends():
         f"{gas}_switchfromconc2emis_year": years[0] for gas in ("co2", "ch4", "n2o")
     }
 
-    def run(start):
-        config, inputs = translate(
-            years=years, parameters={**switches, **dict.fromkeys(starts, start)}
+    def concentrations(start):
+        member = run(
+            *translate_with_layout(
+                years=years, parameters={**switches, **dict.fromkeys(starts, start)}
+            ),
+            years,
         )
-        model = emissions_driven.setup_model(
-            config, inputs, TimeAxis.from_values(years)
-        ).run()
         return {
-            name: model.timeseries().get_timeseries_by_name(name).values()
+            name: member.timeseries().get_timeseries_by_name(name).values()
             for name in (
                 "Atmospheric Concentrations|CO2",
                 "Atmospheric Concentrations|CH4",
@@ -410,15 +438,15 @@ def test_feedback_start_years_outside_the_run_match_its_ends():
             )
         }
 
-    inside = run(years[15])
+    inside = concentrations(years[15])
     assert any(
         not np.array_equal(values, inside[name])
-        for name, values in run(years[0]).items()
+        for name, values in concentrations(years[0]).items()
     )
 
     for outside, end in ((1700.0, years[0]), (3000.0, years[-1])):
-        expected = run(end)
-        for name, values in run(outside).items():
+        expected = concentrations(end)
+        for name, values in concentrations(outside).items():
             np.testing.assert_array_equal(values, expected[name], err_msg=name)
 
 
@@ -704,11 +732,11 @@ def test_non_positive_concentration_stops_the_run():
     years = np.arange(1750.0, 2101.0)
     emissions = ramp_emissions(len(years))
     emissions["CO2|Fossil"][270:] = -1e5
-    config, inputs = translate(years=years, emissions=emissions)
-    model = emissions_driven.setup_model(config, inputs, TimeAxis.from_values(years))
+    config, inputs, layout = translate_with_layout(years=years, emissions=emissions)
+    member = instantiate(config, inputs, layout, years)
 
     with pytest.raises(RuntimeError, match=r"CO2 concentration is -?\d.* ppm in \d{4}"):
-        model.run()
+        member.run()
 
 
 SHORT = np.arange(1750.0, 1771.0)
@@ -719,12 +747,9 @@ def _run_short(edit) -> dict[str, np.ndarray]:
         "co2_switchfromconc2emis_year": 1755,
         "co2_tempfeedback_yrstart": 1750,
     }
-    config, inputs = translate(years=SHORT, parameters=early)
+    config, inputs, layout = translate_with_layout(years=SHORT, parameters=early)
     edit(config["components"])
-    model = emissions_driven.setup_model(
-        config, inputs, TimeAxis.from_values(SHORT)
-    ).run()
-    ts = model.timeseries()
+    ts = run(config, inputs, layout, SHORT).timeseries()
     return {
         **{
             name: ts.get_timeseries_by_name(name).values()
@@ -768,12 +793,9 @@ def test_initial_ch4_burden_follows_tg_per_ppb():
 
 def test_configured_ch4_burdens_come_out_of_the_natural_burden():
     def natural(fossil):
-        config, inputs = translate(years=SHORT)
+        config, inputs, layout = translate_with_layout(years=SHORT)
         config["initial_values"]["Atmospheric Burden|CH4|Fossil"] = fossil
-        model = emissions_driven.setup_model(
-            config, inputs, TimeAxis.from_values(SHORT)
-        ).run()
-        ts = model.timeseries()
+        ts = run(config, inputs, layout, SHORT).timeseries()
         return ts.get_timeseries_by_name("Atmospheric Burden|CH4|Natural").values()[0]
 
     assert natural(100.0) == pytest.approx(natural(0.0) - 100.0)

@@ -39,14 +39,17 @@ DIRECTIVE_OPTIONS: dict[str, dict[str, Any]] = {
     "rscm.magicc": {
         "filters": [
             "!^_[^_]",
-            "!^(from_magicc7|with_lags|concentration_driven|emissions_driven|magicc7)$",
+            "!^(with_lags|concentration_driven|emissions_driven|magicc7)$",
         ]
     },
     "rscm.fair": {"filters": ["!^_[^_]", "!^adapter$"]},
     "rscm.magicc.full": {
         "group_by_category": False,
         "members": [
-            "from_magicc7",
+            "translate_configuration",
+            "translate_inputs",
+            "input_layout",
+            "Translation",
             "default_parameters",
             "load_inputs",
             "natural_emissions",

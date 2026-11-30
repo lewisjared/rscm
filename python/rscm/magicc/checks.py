@@ -1,9 +1,9 @@
 """
-Classification of MAGICC7 configuration keys, which `from_magicc7` checks.
+Classification of MAGICC7 configuration keys, which the translation checks.
 
 Every MAGICC7 configuration key is one of:
 
-- read by `from_magicc7`, the keys of `default_parameters`,
+- read by the translation, the keys of `default_parameters`,
 - ignorable, in `IGNORED_PARAMETERS`: it has no effect on any output RSCM produces,
 - unsupported, in `UNSUPPORTED_PARAMETERS`: RSCM lacks what it switches on,
   so a value that would change the run is rejected.
@@ -221,7 +221,7 @@ IGNORED = {
         "rundate",
         "runname",
     ),
-    "reads emissions files, which from_magicc7 takes as arrays": (
+    "reads emissions files, which the translation takes as arrays": (
         *(
             f"file_{species}{sector}_emis"
             for species in (
@@ -616,7 +616,7 @@ def check_parameters(
     """Check configuration keys: unknown ones, and unsupported values.
 
     ``given`` holds the caller's parameters, ``read`` the defaults of the keys
-    `from_magicc7` reads and ``unsupported_defaults`` MAGICC7's defaults
+    the translation reads and ``unsupported_defaults`` MAGICC7's defaults
     of `UNSUPPORTED_PARAMETERS`.
     ``run`` holds the first and last run years.
     """

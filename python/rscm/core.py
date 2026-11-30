@@ -13,7 +13,6 @@ climate models.
 - [Model][] is a coupled set of components solved on a common time axis.
 - [Record][] is a model's spec and state at one step, to restore or branch a model from.
 - [build_models][] and [run_models][] build and run many models in parallel.
-- [run_builders][] builds and runs models as an iterable yields their builders.
 - [Template][] is a model compiled once by `ModelBuilder.compile`.
   [Template.prepare][rscm.core.Template.prepare] converts prescribed data
   into a [Scenario][],
@@ -120,7 +119,6 @@ from rscm._lib.core import (
     VariableRole,
     VariableSchema,
     build_models,
-    run_builders,
     run_ensemble,
     run_models,
 )
@@ -184,7 +182,6 @@ __all__ = [
     "VariableSchema",
     "VariableSource",
     "build_models",
-    "run_builders",
     "run_ensemble",
     "run_models",
 ]

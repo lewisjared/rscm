@@ -11,10 +11,10 @@ such as AR6's calibrated drawnset.
 >>> structure["natural_emissions"] = magicc7.natural_emissions(structure, emissions)
 >>> spec = magicc7.spec(structure)
 >>> prescribed = magicc7.inputs(spec, emissions)
->>> collection = spec.bind(prescribed, time_axis).collection()
->>> template = spec.compile(time_axis, PrescribedLayout.of(collection))
+>>> data = rscm.spec.collection(prescribed)
+>>> template = spec.compile(time_axis, PrescribedLayout.of(data))
 >>> patch = magicc7.parameters(spec).patch(template, {"core_climatesensitivity": 4.0})
->>> model = template.instantiate(template.prepare(collection), patch)
+>>> model = template.instantiate(template.prepare(data), patch)
 
 `parameters` declares the keys in `AR6_KEYS`.
 Some set nothing in an AR6 member, so they have no targets and `patches` drops them:
@@ -76,8 +76,10 @@ STRUCTURE_KEYS = (
     "bugs",
     "natural_emissions",
 )
-"""Keys a structure can hold: the arguments of `from_magicc7` but the emissions,
-and the natural emissions."""
+"""Keys a structure can hold.
+
+They are the arguments of `rscm.magicc.full.translate_configuration`.
+"""
 
 ECS_TARGETS = (
     ("ClimateUDEB", "/parameters/ecs"),
@@ -258,7 +260,7 @@ class MAGICC7Spec(ModelSpec):
 def natural_emissions(
     structure: Mapping[str, Any], emissions: Mapping[str, ArrayLike]
 ) -> dict[str, float]:
-    """Return the natural CH4 and N2O emissions `from_magicc7` gives for ``emissions``.
+    """Return the natural CH4 and N2O emissions MAGICC7 calculates from ``emissions``.
 
     They close the budget over MAGICC7's budget years,
     so scenarios that share those years' emissions share them, and their spec.
@@ -279,15 +281,15 @@ def natural_emissions(
 def spec(structure: Mapping[str, Any]) -> MAGICC7Spec:
     """Return the spec of the MAGICC model a MAGICC7 configuration describes.
 
-    ``structure`` holds the keyword arguments of `from_magicc7` but ``emissions``,
-    with ``time_axis`` required,
+    ``structure`` holds the arguments of `rscm.magicc.full.translate_configuration`,
+    with ``time_axis`` required
     and ``natural_emissions`` from `natural_emissions`.
     ``concentration_driven`` chooses [rscm.magicc.concentration_driven][].
     A key of `AR6_STRUCTURE_KEYS` or a ``<group>_switchfromconc2emis_year``
     replaces that MAGICC7 parameter, as `rscm.run_ensemble` sets a group's values.
 
     Raises `ValueError` for a missing or unknown key,
-    and `InputValidationError` as `from_magicc7` does for the configuration.
+    and `InputValidationError` for an invalid configuration.
     """
     choices = {k: v for k, v in structure.items() if k in _STRUCTURE_PARAMETERS}
     unknown = sorted(set(structure) - set(STRUCTURE_KEYS) - set(choices))
@@ -321,9 +323,9 @@ def spec(structure: Mapping[str, Any]) -> MAGICC7Spec:
 def inputs(spec: ModelSpec, scenario: Mapping[str, ArrayLike]) -> dict[str, Prescribed]:
     """Return the prescribed series of a scenario's emissions on the spec's time axis.
 
-    ``scenario`` holds the emissions as `from_magicc7` takes them,
+    ``scenario`` holds the emissions as `rscm.magicc.full.translate_inputs` takes them,
     in the spec's convention.
-    Raises `InputValidationError` as `from_magicc7` and `setup_model` do.
+    Raises `InputValidationError` for invalid emissions or inputs off the axis.
     """
     translation = _translation(spec)
     raw = full.translate_inputs(translation, scenario)
@@ -393,7 +395,7 @@ def patches(
     Raises `ValueError` for a key `parameters` does not declare,
     and naming the member and key for a Structure value that differs from the spec's.
     Raises `InputValidationError` naming each member's invalid values,
-    checked as `from_magicc7` checks them.
+    checked as `spec` checks the configuration.
     """
     space = parameters(spec)
     translation = _translation(spec)

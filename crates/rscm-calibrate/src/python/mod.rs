@@ -25,7 +25,7 @@ pub mod target;
 pub use chain::PyChain;
 pub use distribution::{PyBound, PyDistribution, PyLogNormal, PyNormal, PyUniform};
 pub use likelihood::PyGaussianLikelihood;
-pub use model_runner::{AnyRunner, PyModelRunner, PyRunner};
+pub use model_runner::{AnyRunner, PyFunctionRunner, PyRunner};
 pub use parameter_set::PyParameterSet;
 pub use point_estimator::{PyOptimisationResult, PyOptimiser, PyPointEstimator};
 pub use sampler::{PyEnsembleSampler, PyProgressInfo, PyWalkerInit};
@@ -77,7 +77,7 @@ pub fn calibrate(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyChain>()?;
 
     // Model runner
-    m.add_class::<PyModelRunner>()?;
+    m.add_class::<PyFunctionRunner>()?;
     m.add_class::<PyRunner>()?;
 
     // Likelihood

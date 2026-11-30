@@ -28,6 +28,7 @@ import numpy as np
 from rscm.core import ParameterKind, Patch, PrescribedLayout, ThreadPool
 from rscm.core import run_ensemble as _run_ensemble
 from rscm.interop import _xarray
+from rscm.spec import collection
 
 if TYPE_CHECKING:
     from collections.abc import Hashable, Sequence
@@ -82,15 +83,14 @@ def compile_scenarios(
         raise ValueError(msg)
     spec = adapter.spec(structure)
     collections = {
-        name: spec.bind(adapter.inputs(spec, data), time_axis).collection()
-        for name, data in scenarios.items()
+        name: collection(adapter.inputs(spec, data)) for name, data in scenarios.items()
     }
     first = next(iter(collections.values()))
     template = spec.compile(time_axis, PrescribedLayout.of(first))
     prepared = {}
-    for name, collection in collections.items():
+    for name, data in collections.items():
         try:
-            prepared[name] = template.prepare(collection)
+            prepared[name] = template.prepare(data)
         except ValueError as error:
             msg = f"scenario {name!r}: {error}"
             raise ValueError(msg) from error

@@ -1,9 +1,10 @@
-"""`rscm.run_one` against setting up and running each model on its own."""
+"""`rscm.run_one` of a patched member against the member's own spec."""
 
 import pytest
+import stages
 
 import rscm
-from rscm.fair import adapter, setup_model
+from rscm.fair import adapter
 from rscm.magicc import magicc7
 
 from . import full_run
@@ -12,27 +13,9 @@ from .test_fair_adapter import SPEC_MEMBER, TABLE, inputs, structure
 from .test_magicc_adapter import structure as magicc7_structure
 from .test_magicc_adapter import translated
 
-LOADS = {
-    "emissions": (full_run.load_default, {}),
-    "concentrations": (full_run.load_concentrations, {"concentration_driven": True}),
-}
 
-
-@pytest.mark.parametrize("kind", LOADS)
-def test_magicc7_matches_setup_model(kind: str) -> None:
-    load, kwargs = LOADS[kind]
-    run = load()
-    model = rscm.run_one(
-        magicc7,
-        magicc7_structure(run, **kwargs),
-        full_run.magicc7_emissions(run),
-        run.time_axis,
-    )
-    _assert_same_timeseries(model, translated(run, **kwargs).run())
-
-
-def test_ar6_member_matches_setup_model() -> None:
-    """Member 126 patched onto member 0's spec runs as member 126's own setup."""
+def test_ar6_member_matches_its_own_spec() -> None:
+    """Member 126 patched onto member 0's spec runs as member 126's own spec."""
     base, run = full_run.load_ar6(0), full_run.load_ar6(126)
     model = rscm.run_one(
         magicc7,
@@ -41,10 +24,10 @@ def test_ar6_member_matches_setup_model() -> None:
         run.time_axis,
         parameters=full_run.ar6_config(126),
     )
-    _assert_same_timeseries(model, translated(run).run())
+    _assert_same_timeseries(model, translated(run))
 
 
-def test_fair_member_matches_setup_model() -> None:
+def test_fair_member_matches_its_own_spec() -> None:
     member = CALIBRATION_MEMBERS[1]
     assert member != SPEC_MEMBER
     base = structure(scale=True)
@@ -55,12 +38,12 @@ def test_fair_member_matches_setup_model() -> None:
         base["time_axis"],
         parameters=TABLE.loc[member].to_dict(),
     )
-    expected = setup_model(
+    expected = stages.run_fair(
         calibration()[member],
         inputs(),
         base["time_axis"],
         scale_prescribed_forcing=True,
-    ).run()
+    )
     _assert_same_timeseries(model, expected)
 
 

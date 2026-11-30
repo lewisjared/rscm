@@ -531,16 +531,17 @@ class GaussianLikelihood:
 # ==================== Model Runner ====================
 
 @final
-class ModelRunner:
+class FunctionRunner:
     """
-    Model runner that executes a model callable with parameter vectors.
+    Runner of a Python function, for calibrating any model Python can run.
 
-    This class wraps a Python callable that takes a parameter dict and
-    returns model output in the required format.
+    The function takes a parameter dict
+    and returns model output in the required format.
+    [Runner][rscm.calibrate.Runner] runs members of a compiled template instead.
 
     Parameters
     ----------
-    model_factory : callable
+    function : callable
         Function that takes dict[str, float] and returns dict[str, dict[float, float]]
     parameter_names : list[str]
         Parameter names in the order expected by indexed parameter vectors
@@ -553,7 +554,7 @@ class ModelRunner:
     ...     # Run model with parameters
     ...     return {"Surface Air Temperature Change": {2020: 1.2, 2021: 1.3}}
     >>>
-    >>> runner = ModelRunner(
+    >>> runner = FunctionRunner(
     ...     run_model, ["param1", "param2"], ["Surface Air Temperature Change"]
     ... )
     >>> result = runner.run([0.5, 1.0])
@@ -561,7 +562,7 @@ class ModelRunner:
 
     def __init__(
         self,
-        model_factory: Callable[[dict[str, F]], dict[str, dict[F, F]]],
+        function: Callable[[dict[str, F]], dict[str, dict[F, F]]],
         parameter_names: list[str],
         output_variables: list[str],
     ) -> None: ...
@@ -971,7 +972,7 @@ class EnsembleSampler:
     ----------
     parameters : ParameterSet
         Parameter set with prior distributions
-    runner : ModelRunner | Runner
+    runner : FunctionRunner | Runner
         Model runner for evaluating likelihoods
     likelihood : GaussianLikelihood
         Likelihood function
@@ -993,7 +994,7 @@ class EnsembleSampler:
     def __init__(
         self,
         parameters: ParameterSet,
-        runner: ModelRunner | Runner,
+        runner: FunctionRunner | Runner,
         likelihood: GaussianLikelihood,
         target: Target,
     ) -> None: ...
@@ -1171,7 +1172,7 @@ class EnsembleSampler:
     @staticmethod
     def with_stretch_parameter(
         parameters: ParameterSet,
-        runner: ModelRunner | Runner,
+        runner: FunctionRunner | Runner,
         likelihood: GaussianLikelihood,
         target: Target,
         a: F,
@@ -1183,7 +1184,7 @@ class EnsembleSampler:
         ----------
         parameters : ParameterSet
             Parameter set defining prior distributions
-        runner : ModelRunner | Runner
+        runner : FunctionRunner | Runner
             Model runner for evaluating parameter sets
         likelihood : GaussianLikelihood
             Likelihood function for computing log probability
@@ -1273,7 +1274,7 @@ class PointEstimator:
     ----------
     parameters : ParameterSet
         Parameter set with prior distributions
-    runner : ModelRunner | Runner
+    runner : FunctionRunner | Runner
         Model runner
     likelihood : GaussianLikelihood
         Likelihood function
@@ -1297,7 +1298,7 @@ class PointEstimator:
     def __init__(
         self,
         parameters: ParameterSet,
-        runner: ModelRunner | Runner,
+        runner: FunctionRunner | Runner,
         likelihood: GaussianLikelihood,
         target: Target,
     ) -> None: ...

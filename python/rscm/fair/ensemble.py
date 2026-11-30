@@ -256,7 +256,7 @@ def run_ensemble(
     """Run every configuration on every scenario and collect the results like FaIR.
 
     The configurations must share their species, in the same order, and layers.
-    `scenarios` maps each scenario to its inputs, see `rscm.fair.setup_model`.
+    `scenarios` maps each scenario to its inputs, see `rscm.fair.adapter.inputs`.
     Configurations that differ only in fair-calibrate's columns share one model,
     compiled once and run through `rscm.run_ensemble`
     on ``n_threads`` threads, or one per core.
