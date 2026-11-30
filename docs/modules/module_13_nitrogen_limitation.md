@@ -27,7 +27,7 @@ See [issues in MAGICC7](#issues-in-magicc7).
   parameters in `crates/rscm-magicc/src/parameters/nitrogen.rs`.
   Deposition from emissions is calculated in Rust from the `deposition_from_emissions` parameters.
 - **Status**: Implemented. See the [status table](README.md#rscm-implementation-status).
-  `rscm.magicc.full.from_magicc7` reads `ncycle_apply` and the `ncycle_*` parameters.
+  `rscm.magicc.full.translate_configuration` reads `ncycle_apply` and the `ncycle_*` parameters.
 - **Tests**: `tests/regression/test_full_run.py::test_nitrogen_coupled_run` runs the coupled SSP245 chain
   with deposition from emissions and fixation from `NCYCLE_NFIX3.IN`.
   Temperature and concentrations reach parity with MAGICC7 v7.5.3's binary output to a relative 1e-9.
@@ -237,7 +237,7 @@ where the second term should be `DAT_NH3B_EMIS`
 
 Industrial NH3 is counted twice and biomass-burning NH3 is left out.
 RSCM keeps the bug for parity through `include_nh3_counted_twice` in `deposition_from_emissions`.
-`from_magicc7` turns it off when `bugs` leaves out `nh3_deposition_counted_twice`.
+The translation turns it off when `bugs` leaves out `nh3_deposition_counted_twice`.
 
 ### Other issues
 

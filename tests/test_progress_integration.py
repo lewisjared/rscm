@@ -7,8 +7,8 @@ import pytest
 
 from rscm.calibrate import (
     EnsembleSampler,
+    FunctionRunner,
     GaussianLikelihood,
-    ModelRunner,
     ParameterSet,
     Target,
     Uniform,
@@ -45,13 +45,13 @@ def create_simple_linear_model():
         target.add_observation("y", float(x), float(y), uncertainty)
 
     # Create model runner
-    def model_factory(param_dict):
+    def model_function(param_dict):
         a = param_dict["a"]
         b = param_dict["b"]
         return {"y": {float(x): float(a * x + b) for x in x_obs}}
 
-    runner = ModelRunner(
-        model_factory=model_factory,
+    runner = FunctionRunner(
+        function=model_function,
         parameter_names=["a", "b"],
         output_variables=["y"],
     )

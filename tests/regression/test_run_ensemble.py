@@ -1,4 +1,4 @@
-"""AR6 members through `rscm.run_ensemble` against building each with `setup_model`."""
+"""AR6 members through `rscm.run_ensemble` against running each one's own spec."""
 
 import json
 import os
@@ -12,7 +12,6 @@ from rscm.magicc import magicc7
 from rscm.names import Convention
 
 from . import full_run
-from .test_template import setup
 
 OUTPUTS = [
     "Surface Air Temperature Change",
@@ -53,8 +52,8 @@ def run_ensemble(table: dict) -> rscm.EnsembleResult:
     )
 
 
-def assert_matches_setup(result: rscm.EnsembleResult, row: int, member: int) -> None:
-    model = setup(member).run()
+def assert_matches_own_spec(result: rscm.EnsembleResult, row: int, member: int) -> None:
+    model = full_run.ar6_model(member)
     for v, name in enumerate(OUTPUTS):
         series = model.timeseries()[name]
         if hasattr(series, "global_mean"):
@@ -64,12 +63,12 @@ def assert_matches_setup(result: rscm.EnsembleResult, row: int, member: int) -> 
         ), (member, name)
 
 
-def test_ar6_members_match_setup_model():
+def test_ar6_members_match_their_own_spec():
     result = run_ensemble(full_run.ar6_table(full_run.AR6_MEMBERS))
     assert result.groups == 1
     assert result.errors == []
     for row, member in enumerate(full_run.AR6_MEMBERS):
-        assert_matches_setup(result, row, member)
+        assert_matches_own_spec(result, row, member)
 
 
 @pytest.mark.slow
@@ -89,4 +88,4 @@ def test_every_ar6_member_runs_in_one_group():
     assert result.errors == []
     assert result.values.shape[1] == 600
     for member in (9, 167, 489, 570):
-        assert_matches_setup(result, member, member)
+        assert_matches_own_spec(result, member, member)

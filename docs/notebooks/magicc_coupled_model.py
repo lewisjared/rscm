@@ -312,7 +312,8 @@ plt.show()
 #
 # Each builder takes a dictionary of parameters keyed by their Rust names.
 # Omitted parameters take the MAGICC7 defaults documented on each builder.
-# The cells below set the rest from the MAGICC7 configuration, as `full.from_magicc7` does,
+# The cells below set the rest from the MAGICC7 configuration,
+# as `full.translate_configuration` does,
 # using the `rscm.magicc.full` helpers for the components with long parameter lists.
 #
 # Natural CH4 and N2O emissions are not parameters MAGICC7 reads.

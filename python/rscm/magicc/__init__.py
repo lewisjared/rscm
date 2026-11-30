@@ -18,14 +18,11 @@ Two models couple them:
   after an optional period of prescribed concentrations.
 - [rscm.magicc.concentration_driven][] prescribes concentrations for the whole run.
 
-Each has `setup_model`, which takes a configuration and prescribed inputs
-(see [rscm.magicc.model][]) and returns a [ModelSetup][rscm.spec.ModelSetup]
-to inspect, build and run.
-[from_magicc7][rscm.magicc.full.from_magicc7] translates a MAGICC7 configuration,
-its input files and emissions into them,
-and [with_lags][rscm.magicc.model.with_lags] adds MAGICC7's feedback lags to a builder.
-[rscm.magicc.magicc7][] splits the translation into a spec, which compiles once,
-and each scenario's inputs.
+Each has `spec`, which takes a configuration (see [rscm.magicc.model][])
+and returns a [ModelSpec][rscm.spec.ModelSpec].
+[rscm.magicc.magicc7][] translates a MAGICC7 configuration, its input files
+and emissions into a spec, which compiles once, and each scenario's inputs.
+[with_lags][rscm.magicc.model.with_lags] adds MAGICC7's feedback lags to a builder.
 """
 
 from rscm._lib.magicc import (
@@ -45,7 +42,6 @@ from rscm._lib.magicc import (
     TerrestrialCarbonBuilder,
 )
 from rscm.magicc import concentration_driven, emissions_driven, magicc7
-from rscm.magicc.full import from_magicc7
 from rscm.magicc.model import with_lags
 
 __all__ = [
@@ -65,7 +61,6 @@ __all__ = [
     "TerrestrialCarbonBuilder",
     "concentration_driven",
     "emissions_driven",
-    "from_magicc7",
     "magicc7",
     "with_lags",
 ]

@@ -1,8 +1,10 @@
 """Translate MAGICC7's configuration and input files into an RSCM MAGICC model.
 
-`from_magicc7` turns MAGICC7 parameters, input files and emissions
-into the configuration and inputs that [rscm.magicc.emissions_driven][]
-and [rscm.magicc.concentration_driven][] build.
+`translate_configuration` turns MAGICC7 parameters and input files
+into the configuration that [rscm.magicc.emissions_driven][]
+and [rscm.magicc.concentration_driven][] build,
+and `translate_inputs` turns each scenario's emissions into the inputs.
+[rscm.magicc.magicc7][] runs both as an adapter.
 It covers chemistry, the carbon cycle, permafrost, GHG and ozone forcing,
 the forcing MAGICC7 prescribes from its input files, forcing aggregation
 with efficacies and regional patterns, and ClimateUDEB with monthly volcanic forcing.
@@ -90,7 +92,6 @@ __all__ = [
     "efficacy_climate",
     "file_initial_concentrations",
     "forcing_agents",
-    "from_magicc7",
     "halocarbon_species",
     "input_layout",
     "load_inputs",
@@ -347,7 +348,7 @@ MAGICC7_BUGS = {
         "A delayed Antarctic region releases a year of melt before it starts."
     ),
 }
-"""Known MAGICC7 bugs that `from_magicc7` can reproduce, by name."""
+"""Known MAGICC7 bugs that the translation can reproduce, by name."""
 
 BUG_COMPATIBILITY = {"7.5.3": frozenset(MAGICC7_BUGS)}
 """The `MAGICC7_BUGS` of each MAGICC7 release."""
@@ -1220,7 +1221,7 @@ def nitrogen_inputs(
 def magicc7_units(
     emissions: Mapping[str, NDArray[np.float64]],
 ) -> dict[str, NDArray[np.float64]]:
-    """Emissions as for `from_magicc7`, converted to the units MAGICC7 calculates in.
+    """Emissions as `translate_inputs` takes them, in the units MAGICC7 calculates in.
 
     NH3 becomes Mt N/yr, which the unit parser cannot convert to.
     """
@@ -1357,7 +1358,7 @@ def check_parameters(
     parameters: Mapping[str, Any],
     run: tuple[float, float],
 ) -> None:
-    """Check the ``given`` MAGICC7 parameters as `from_magicc7` does.
+    """Check the ``given`` MAGICC7 parameters as `translate_configuration` does.
 
     ``parameters`` resolves every key, ``given`` among them.
     ``run`` holds the first and last run years.
@@ -1733,7 +1734,7 @@ def natural_emissions(
     As in MAGICC7, the budget covers the ``<gas>_budget_avgyears`` years
     up to ``<gas>_lastbudgetyear``, with mid-year concentrations and emissions
     and the initial lifetime.
-    ``emissions`` is as for `from_magicc7`, on ``years``,
+    ``emissions`` is as for `translate_inputs`, on ``years``,
     in the units of ``convention``.
     Gases whose budget years are not all in ``years`` are left out.
     ``inputs`` defaults to `load_inputs` of ``parameters``.
@@ -1741,14 +1742,12 @@ def natural_emissions(
     p = parameters or default_parameters()
     files = inputs if inputs is not None else load_inputs(p)
     y = np.asarray(years, dtype=np.float64)
-    native = _native(
-        {
-            f"{gas}|{sector}": np.asarray(emissions[f"{gas}|{sector}"])
-            for gas in ("CH4", "N2O")
-            for sector in SECTORS
-        },
-        convention,
-    )
+    keys = [f"{gas}|{sector}" for gas in ("CH4", "N2O") for sector in SECTORS]
+    v = Validator()
+    for key in keys:
+        v.check(key in emissions, IssueKind.MISSING, key, "no emissions given")
+    v.raise_if_any()
+    native = _native({key: np.asarray(emissions[key]) for key in keys}, convention)
     ch4 = _ch4_chemistry(p)
     non_oh_lifetime = ch4.non_oh_lifetime()
     oh_lifetime = ch4.initial_oh_lifetime()
@@ -1807,50 +1806,6 @@ def resolve_scales(
     return out
 
 
-def from_magicc7(  # noqa: PLR0913
-    time_axis: TimeAxis,
-    emissions: Mapping[str, ArrayLike],
-    *,
-    parameters: Mapping[str, Any] | None = None,
-    input_files: Mapping[str, pr.AerosolHistory] | None = None,
-    initial_concentrations: Mapping[str, float] | None = None,
-    convention: Convention | str = Convention.RSCM,
-    concentration_driven: bool = False,
-    bugs: str | Collection[str] = "7.5.3",
-) -> tuple[ModelConfig, Inputs]:
-    """Translate a MAGICC7 run into the configuration and inputs of a MAGICC model.
-
-    ``time_axis`` has annual steps starting in `PREINDUSTRIAL_YEAR`.
-    ``emissions`` has one value per year for ``"<species>|Fossil"`` and
-    ``"<species>|Biosphere"`` of each species in `SECTORAL_EMISSIONS`, in its unit,
-    and for each name from `halocarbon_species`, in kt of the gas per year.
-    ``convention`` set to MAGICC7 takes them in `MAGICC7_EMISSIONS_UNITS` instead.
-
-    ``parameters`` overrides `default_parameters`.
-    Concentrations follow MAGICC7's files until ``<gas>_switchfromconc2emis_year``,
-    see `prescribed_concentrations`.
-    ``concentration_driven`` prescribes them for the whole run,
-    for [rscm.magicc.concentration_driven][].
-    ``input_files`` replaces the files from `load_inputs`.
-    Load them once and pass them to every translation of an ensemble.
-    ``initial_concentrations`` overrides `file_initial_concentrations`,
-    the concentration files in the first year.
-    ``bugs`` names the MAGICC7 release whose known bugs to reproduce,
-    or the names from `MAGICC7_BUGS` to reproduce, so ``()`` fixes them all.
-    """
-    config, translation, native, prescribed = _translate(
-        time_axis,
-        emissions,
-        parameters=parameters,
-        input_files=input_files,
-        initial_concentrations=initial_concentrations,
-        convention=convention,
-        concentration_driven=concentration_driven,
-        bugs=bugs,
-    )
-    return config, _inputs(translation, native, prescribed)
-
-
 @dataclass(frozen=True)
 class Translation:
     """What a MAGICC7 configuration fixes about a run's inputs, apart from emissions."""
@@ -1868,41 +1823,17 @@ class Translation:
         return np.asarray(self.time_axis.values(), dtype=np.float64)
 
 
-def translate_configuration(  # noqa: PLR0913
-    time_axis: TimeAxis,
-    *,
-    natural_emissions: Mapping[str, float],
-    parameters: Mapping[str, Any] | None = None,
-    input_files: Mapping[str, pr.AerosolHistory] | None = None,
-    initial_concentrations: Mapping[str, float] | None = None,
-    convention: Convention | str = Convention.RSCM,
-    concentration_driven: bool = False,
-    bugs: str | Collection[str] = "7.5.3",
-) -> tuple[ModelConfig, Translation]:
-    """Translate the part of `from_magicc7` that no scenario's emissions change.
-
-    ``natural_emissions`` replaces the natural CH4 and N2O emissions
-    `from_magicc7` calculates from the emissions, see `natural_emissions`.
-    `translate_inputs` translates each scenario's emissions.
-    """
-    config, translation, _, _ = _translate(
-        time_axis,
-        None,
-        parameters=parameters,
-        input_files=input_files,
-        initial_concentrations=initial_concentrations,
-        convention=convention,
-        concentration_driven=concentration_driven,
-        bugs=bugs,
-        natural=natural_emissions,
-    )
-    return config, translation
-
-
 def translate_inputs(
     translation: Translation, emissions: Mapping[str, ArrayLike]
 ) -> Inputs:
-    """Return the inputs `from_magicc7` gives for ``emissions``, with its checks."""
+    """Return a scenario's inputs, translated from its ``emissions``.
+
+    ``emissions`` has one value per year for ``"<species>|Fossil"`` and
+    ``"<species>|Biosphere"`` of each species in `SECTORAL_EMISSIONS`, in its unit,
+    and for each name from `halocarbon_species`, in kt of the gas per year.
+    The translation's convention set to MAGICC7 takes them
+    in `MAGICC7_EMISSIONS_UNITS` instead.
+    """
     t = translation
     time, files = t.time, t.input_files
     v = Validator()
@@ -1977,24 +1908,37 @@ def input_layout(translation: Translation) -> dict[str, tuple[str, GridType]]:
     return out
 
 
-def _translate(  # noqa: PLR0913
+def translate_configuration(  # noqa: PLR0913
     time_axis: TimeAxis,
-    emissions: Mapping[str, ArrayLike] | None,
     *,
-    parameters: Mapping[str, Any] | None,
-    input_files: Mapping[str, pr.AerosolHistory] | None,
-    initial_concentrations: Mapping[str, float] | None,
-    convention: Convention | str,
-    concentration_driven: bool,
-    bugs: str | Collection[str],
-    natural: Mapping[str, float] | None = None,
-) -> tuple[
-    ModelConfig,
-    Translation,
-    dict[str, NDArray[np.float64]],
-    dict[str, NDArray[np.float64]],
-]:
-    """`from_magicc7`, or without ``emissions`` only its configuration."""
+    natural_emissions: Mapping[str, float],
+    parameters: Mapping[str, Any] | None = None,
+    input_files: Mapping[str, pr.AerosolHistory] | None = None,
+    initial_concentrations: Mapping[str, float] | None = None,
+    convention: Convention | str = Convention.RSCM,
+    concentration_driven: bool = False,
+    bugs: str | Collection[str] = "7.5.3",
+) -> tuple[ModelConfig, Translation]:
+    """Translate the part of a MAGICC7 run that no scenario's emissions change.
+
+    ``time_axis`` has annual steps starting in `PREINDUSTRIAL_YEAR`.
+    ``natural_emissions`` gives the natural CH4 and N2O emissions,
+    which MAGICC7 calculates from a scenario's emissions, see `natural_emissions`.
+    `translate_inputs` translates each scenario's emissions,
+    in the ``convention`` given here.
+
+    ``parameters`` overrides `default_parameters`.
+    Concentrations follow MAGICC7's files until ``<gas>_switchfromconc2emis_year``,
+    see `prescribed_concentrations`.
+    ``concentration_driven`` prescribes them for the whole run,
+    for [rscm.magicc.concentration_driven][].
+    ``input_files`` replaces the files from `load_inputs`.
+    Load them once and pass them to every translation of an ensemble.
+    ``initial_concentrations`` overrides `file_initial_concentrations`,
+    the concentration files in the first year.
+    ``bugs`` names the MAGICC7 release whose known bugs to reproduce,
+    or the names from `MAGICC7_BUGS` to reproduce, so ``()`` fixes them all.
+    """
     model.check_axis(time_axis)
     time = np.asarray(time_axis.values(), dtype=np.float64)
     given = dict(parameters or {})
@@ -2006,8 +1950,6 @@ def _translate(  # noqa: PLR0913
     p = ChainMap(driver, cast("dict[str, Any]", parameters or {}), default_parameters())
     v = Validator()
     check_parameters(v, given, p, (time[0], time[-1]))
-    species = halocarbon_species()
-    data = None if emissions is None else _check_emissions(v, emissions, time, species)
     v.check(
         time[0] == PREINDUSTRIAL_YEAR,
         IssueKind.OUT_OF_RANGE,
@@ -2023,14 +1965,11 @@ def _translate(  # noqa: PLR0913
     v.raise_if_any()
     files = dict(input_files) if input_files is not None else _load_checked(v, p)
     _check_files(v, time, p, files)
-    if data is not None:
-        _check_aerosol_extension(v, time, data, files)
     v.raise_if_any()
     conc = {
         **file_initial_concentrations(time[0], p, files),
         **(initial_concentrations or {}),
     }
-    native = {} if data is None else _native(data, convention)
     include = _included(bugs)
     climate = climate_parameters(p, files, time[0], time[-1], bugs)
     if p["out_sealevel"]:
@@ -2039,17 +1978,13 @@ def _translate(  # noqa: PLR0913
             "scaling": p["slr_expansion_scaling"],
             "start_year": float(p["slr_expansion_startyear"]),
         }
-    prescribed = {} if data is None else prescribed_forcing(time, native, p, files)
-    _check_prescribed(v, prescribed)
     v.finite("file_volcanic_rf", climate["subannual_forcing"]["values"])
     v.raise_if_any()
-    agents = forcing_agents(p, time, prescribed, native)
+    agents = forcing_agents(p, time, {}, {})
     permafrost = {"include_permafrost": bool(p["pf_apply"])}
     switch = concentration_switch_years(time, p)
     nitrogen = nitrogen_parameters(p, bugs)
     source = "ncycle" if nitrogen and p["ncycle_apply_cn_initial_values"] else "co2"
-    if natural is None:
-        natural = natural_emissions(time, native, p, files, Convention.MAGICC7)
     components: dict[str, dict[str, Any]] = {
         "CH4Chemistry": {
             **permafrost,
@@ -2057,7 +1992,7 @@ def _translate(  # noqa: PLR0913
             "concentration_switch_year": switch["ch4"],
             "include_temperature_feedback": p["ch4_include_tempfeedback"] == 1,
             "include_emissions_feedback": p["ch4_taufeedback_bynoxvocco"] != 0,
-            **_natural(natural, "CH4"),
+            **_natural(natural_emissions, "CH4"),
         },
         "CH4Oxidation": {
             **permafrost,
@@ -2065,13 +2000,13 @@ def _translate(  # noqa: PLR0913
             **{ours: p[theirs] for ours, theirs in CH4_LIFETIMES.items()},
             "tg_per_ppb": p["ch4_ppb2tgch4"],
             "mixing_box_size": p["ch4_mixboxsize"],
-            **_natural(natural, "CH4"),
+            **_natural(natural_emissions, "CH4"),
         },
         "N2OChemistry": {
             **{ours: p[theirs] for ours, theirs in N2O_PARAMETERS.items()},
             "concentration_switch_year": switch["n2o"],
             "include_meridional_flux_feedback": p["n2o_use_taustrat_var"] == 1,
-            **_natural(natural, "N2O"),
+            **_natural(natural_emissions, "N2O"),
         },
         "HalocarbonChemistry": {
             **{ours: p[theirs] for ours, theirs in HALOCARBON_PARAMETERS.items()},
@@ -2155,7 +2090,7 @@ def _translate(  # noqa: PLR0913
         Convention(convention),
         bugs,
     )
-    return config, translation, native, prescribed
+    return config, translation
 
 
 def _inputs(

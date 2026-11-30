@@ -3,14 +3,12 @@ Describe a model as data before building it.
 
 A [ModelSpec][rscm.spec.ModelSpec] holds a model's components with their parameters,
 its lags, initial values and grid weights.
-[bind][rscm.spec.ModelSpec.bind] adds prescribed data and a time axis
-to give a [ModelSetup][rscm.spec.ModelSetup],
-which lists the inputs the model needs, summarises itself and builds the model.
-[run_all][rscm.spec.run_all] builds and runs many setups in parallel.
+[compile][rscm.spec.ModelSpec.compile] makes a template from it,
+[describe][rscm.spec.ModelSpec.describe] summarises it
+and [diff][rscm.spec.ModelSpec.diff] lists what differs from another spec.
 
-Model packages return a setup from their configuration,
-such as [rscm.fair.setup_model][rscm.fair.run.setup_model]
-and [rscm.magicc.emissions_driven.setup_model][].
+An [Adapter][rscm.spec.Adapter] gives a model's spec and each scenario's inputs,
+such as [rscm.magicc.magicc7][] or [rscm.fair.adapter][].
 A new model can write its spec by hand:
 
 >>> from rscm.two_layer import TwoLayerBuilder
@@ -21,9 +19,11 @@ A new model can write its spec by hand:
 ...         "Ocean Temperature|Layer 2": 0.0,
 ...     },
 ... )
->>> setup = spec.bind({"Effective Radiative Forcing": forcing}, time_axis)
->>> print(setup)
->>> model = setup.run()
+>>> print(spec.describe())
+>>> data = collection({"Effective Radiative Forcing": forcing})
+>>> template = spec.compile(time_axis, PrescribedLayout.of(data))
+>>> model = template.instantiate(template.prepare(data))
+>>> model.run()
 """
 
 from __future__ import annotations
@@ -42,21 +42,17 @@ from rscm.core import (
     ModelBuilder,
     Timeseries,
     TimeseriesCollection,
-    run_builders,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Mapping, Sequence
+    from collections.abc import Mapping, Sequence
 
     from rscm.core import (
         GridType,
-        Model,
         ParameterSpace,
         Patch,
-        PrescribedInput,
         PrescribedLayout,
         Template,
-        ThreadPool,
         TimeAxis,
         VariableSchema,
     )
@@ -67,10 +63,8 @@ __all__ = [
     "Adapter",
     "ComponentSpec",
     "Lag",
-    "ModelSetup",
     "ModelSpec",
-    "diff",
-    "run_all",
+    "collection",
 ]
 
 
@@ -203,11 +197,52 @@ class ModelSpec:
         """
         return self.builder(time_axis).with_prescribed_layout(layout).compile()
 
-    def bind(
-        self, prescribed: Mapping[str, Prescribed], time_axis: TimeAxis
-    ) -> ModelSetup:
-        """Return the setup of this model with prescribed data on a time axis."""
-        return ModelSetup(self, dict(prescribed), time_axis)
+    def describe(self) -> str:
+        """Summarise the components, lags and initial state."""
+        lines = [
+            self.name,
+            f"  components ({len(self.components)}, in the order added)",
+        ]
+        lines += _table(
+            (name, f"{len(c.parameters)} parameters")
+            for name, c in self.components.items()
+        )
+        lines.append(f"  lags ({len(self.lags)})")
+        lines += [f"    {lag}" for lag in self.lags]
+        lines.append(
+            f"  initial values: {len(self.initial_values)} scalar, "
+            f"{len(self.initial_grid_values)} gridded"
+        )
+        return "\n".join(lines)
+
+    def diff(self, other: ModelSpec, *, limit: int = 6) -> str:
+        """Describe what differs from this spec to ``other``.
+
+        Lists changes to the components and their parameters,
+        initial values, grid weights, schema variables and lags.
+        At most ``limit`` parameter changes are shown for each component.
+        """
+        lines = [f"{self.name} -> {other.name}"]
+        lines += _diff_components(self.components, other.components, limit)
+        lines += _diff_state(self, other)
+        la, lb = set(self.lags), set(other.lags)
+        lines += [f"  - lag {lag}" for lag in sorted(la - lb, key=str)]
+        lines += [f"  + lag {lag}" for lag in sorted(lb - la, key=str)]
+        if len(lines) == 1:
+            lines.append("  identical")
+        return "\n".join(lines)
+
+
+def collection(prescribed: Mapping[str, Prescribed]) -> TimeseriesCollection:
+    """Return an adapter's prescribed series as a collection.
+
+    Pass it to `PrescribedLayout.of` to compile a spec,
+    and to [Template.prepare][rscm.core.Template.prepare].
+    """
+    out = TimeseriesCollection()
+    for name, series in prescribed.items():
+        out.add_timeseries(name, series)
+    return out
 
 
 class Adapter(Protocol):
@@ -245,107 +280,10 @@ class Adapter(Protocol):
         ...
 
 
-@dataclass(frozen=True)
-class ModelSetup:
-    """A model spec with its prescribed data and time axis, ready to build."""
-
-    spec: ModelSpec
-    prescribed: Mapping[str, Prescribed]
-    time_axis: TimeAxis
-
-    def builder(self) -> ModelBuilder:
-        """Return a model builder holding everything in the setup."""
-        builder = self.spec.builder(self.time_axis)
-        # A collection ignores scenario variables this model does not read.
-        builder.with_prescribed_collection(self.collection())
-        return builder
-
-    def collection(self) -> TimeseriesCollection:
-        """Return the prescribed data as a collection, to prepare for a template."""
-        collection = TimeseriesCollection()
-        for name, timeseries in self.prescribed.items():
-            collection.add_timeseries(name, timeseries)
-        return collection
-
-    def prescribed_inputs(self) -> list[PrescribedInput]:
-        """Return every input no component produces, and whether it is supplied."""
-        return self.builder().prescribed_inputs()
-
-    def build(self) -> Model:
-        """Build the unrun model."""
-        return self.builder().build()
-
-    def run(self) -> Model:
-        """Build and run the model and return it."""
-        model = self.build()
-        model.run()
-        return model
-
-    def describe(self) -> str:
-        """Summarise the components, lags, inputs and initial state."""
-        spec = self.spec
-        lines = [
-            spec.name,
-            f"  time axis  {_axis(self.time_axis)}",
-            f"  components ({len(spec.components)}, in the order added)",
-        ]
-        lines += _table(
-            (name, f"{len(c.parameters)} parameters")
-            for name, c in spec.components.items()
-        )
-        lines.append(f"  lags ({len(spec.lags)})")
-        lines += [f"    {lag}" for lag in spec.lags]
-        groups = Counter(_group(name) for name in self.prescribed)
-        lines.append(f"  prescribed data ({len(self.prescribed)})")
-        lines += _table((group, str(n)) for group, n in sorted(groups.items()))
-        missing = [
-            i.definition.name for i in self.prescribed_inputs() if not i.supplied
-        ]
-        lines.append(f"  missing inputs: {', '.join(missing) or 'none'}")
-        lines.append(
-            f"  initial values: {len(spec.initial_values)} scalar, "
-            f"{len(spec.initial_grid_values)} gridded"
-        )
-        return "\n".join(lines)
-
-    def __str__(self) -> str:
-        return self.describe()
-
-
-def run_all(
-    setups: Iterable[ModelSetup],
-    *,
-    n_threads: int | None = None,
-    pool: ThreadPool | None = None,
-) -> list[Model]:
-    """Build and run every setup in parallel and return the models in input order.
-
-    The setups can come from any model, such as FaIR and MAGICC together.
-    Each setup starts running as soon as it arrives,
-    so a generator of setups overlaps making later setups with running earlier ones.
-    ``n_threads`` is the number of threads, or None for one per core.
-    Pass a [ThreadPool][rscm.core.ThreadPool] as ``pool`` instead
-    to reuse its threads across calls.
-    Python components hold the GIL while they solve, so they run one at a time.
-    """
-    return run_builders(
-        (setup.builder() for setup in setups), n_threads=n_threads, pool=pool
-    )
-
-
-def _axis(time_axis: TimeAxis) -> str:
-    bounds = np.asarray(time_axis.bounds())
-    return f"{bounds[0]:g} to {bounds[-1]:g}, {len(time_axis)} steps"
-
-
 def _table(rows: Any) -> list[str]:
     rows = list(rows)
     width = max((len(name) for name, _ in rows), default=0)
     return [f"    {name:<{width}}  {value}" for name, value in rows]
-
-
-def _group(name: str) -> str:
-    return name.split("|", 1)[0]
 
 
 _IDENTITY_KEYS = ("name", "variable", "concentration")
@@ -422,29 +360,6 @@ def _show(value: Any) -> str:
     return repr(value)
 
 
-def diff(a: ModelSetup, b: ModelSetup, *, limit: int = 6) -> str:
-    """Describe what differs between two setups.
-
-    Lists changes to the time axis, components and their parameters,
-    initial values, grid weights, schema variables, lags
-    and the names of prescribed data.
-    Prescribed values themselves are not compared.
-    At most ``limit`` parameter changes are shown for each component.
-    """
-    lines = [f"{a.spec.name} -> {b.spec.name}"]
-    if _differ(a.time_axis.bounds(), b.time_axis.bounds()):
-        lines.append(f"  ~ time axis: {_axis(a.time_axis)} -> {_axis(b.time_axis)}")
-    lines += _diff_components(a.spec.components, b.spec.components, limit)
-    lines += _diff_state(a.spec, b.spec)
-    la, lb = set(a.spec.lags), set(b.spec.lags)
-    lines += [f"  - lag {lag}" for lag in sorted(la - lb, key=str)]
-    lines += [f"  + lag {lag}" for lag in sorted(lb - la, key=str)]
-    lines += _diff_prescribed(a.prescribed.keys(), b.prescribed.keys())
-    if len(lines) == 1:
-        lines.append("  identical")
-    return "\n".join(lines)
-
-
 def _diff_components(
     ca: Mapping[str, ComponentSpec], cb: Mapping[str, ComponentSpec], limit: int
 ) -> list[str]:
@@ -487,19 +402,4 @@ def _diff_state(a: ModelSpec, b: ModelSpec) -> list[str]:
     if sa != sb:
         shown = _count_changes(dict.fromkeys(sa), dict.fromkeys(sb))
         lines.append(f"  ~ schema variables: {shown}")
-    return lines
-
-
-def _diff_prescribed(na: Collection[str], nb: Collection[str]) -> list[str]:
-    lines = []
-    for sign, names in (("-", set(na) - set(nb)), ("+", set(nb) - set(na))):
-        groups = Counter(_group(n) for n in names)
-        for group, count in sorted(groups.items()):
-            members = sorted(n for n in names if _group(n) == group)
-            if count == 1:
-                lines.append(f"  {sign} prescribed {members[0]}")
-                continue
-            parts = [n.split("|", 1)[-1] for n in members]
-            shown = ", ".join(parts[:4]) + (", ..." if count > 4 else "")  # noqa: PLR2004
-            lines.append(f"  {sign} {count} prescribed {group}|{{{shown}}}")
     return lines

@@ -120,7 +120,7 @@ impl PyOptimisationResult {
 ///
 /// ```python
 /// from rscm._lib.calibrate import (
-///     ParameterSet, Uniform, ModelRunner, GaussianLikelihood,
+///     ParameterSet, Uniform, FunctionRunner, GaussianLikelihood,
 ///     Target, PointEstimator, Optimiser
 /// )
 ///
@@ -128,11 +128,11 @@ impl PyOptimisationResult {
 /// parameters = ParameterSet()
 /// parameters.add("x", Uniform(0.0, 10.0))
 ///
-/// # ... create model_runner, target ...
+/// # ... create runner, target ...
 ///
 /// # Create point estimator
 /// likelihood = GaussianLikelihood()
-/// estimator = PointEstimator(parameters, model_runner, likelihood, target)
+/// estimator = PointEstimator(parameters, runner, likelihood, target)
 ///
 /// # Run optimisation
 /// result = estimator.optimise(Optimiser.random_search(), n_samples=1000)

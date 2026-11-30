@@ -1,6 +1,6 @@
-//! Python bindings for ModelRunner.
+//! Python bindings for the ModelRunner trait.
 //!
-//! This module provides a Python-callable model runner that wraps a Python function,
+//! This module provides a runner that wraps a Python function,
 //! and one that runs members of a compiled template.
 
 use crate::likelihood::{ModelOutput, VariableOutput};
@@ -16,16 +16,15 @@ use rscm_core::python::pool::resolve_pool;
 use rscm_core::python::template::{PyScenario, PyTemplate};
 use std::sync::{Arc, Mutex};
 
-/// Python wrapper for ModelRunner trait.
+/// A runner of a Python function, for calibrating any model Python can run.
 ///
-/// This class allows Python code to provide a model factory function that will be
-/// called during calibration. The factory receives a dict of parameter values and
-/// should return a dict of variable outputs.
+/// The function receives a dict of parameter values
+/// and returns a dict of variable outputs.
 ///
 /// # Example
 ///
 /// ```python
-/// def model_factory(parameters):
+/// def run_model(parameters):
 ///     # parameters is a dict like {"climate_sensitivity": 3.0, "ocean_diffusivity": 1200.0}
 ///     # Build and run model...
 ///     return {
@@ -33,17 +32,17 @@ use std::sync::{Arc, Mutex};
 ///         "Ocean Heat Content": {2020.0: 100.0, 2021.0: 105.0, ...}
 ///     }
 ///
-/// runner = ModelRunner(
-///     model_factory=model_factory,
+/// runner = FunctionRunner(
+///     function=run_model,
 ///     parameter_names=["climate_sensitivity", "ocean_diffusivity"],
 ///     output_variables=["Surface Air Temperature Change", "Ocean Heat Content"]
 /// )
 /// ```
-#[pyclass(name = "ModelRunner")]
+#[pyclass(name = "FunctionRunner")]
 #[derive(Clone)]
-pub struct PyModelRunner {
-    /// Python callable that creates and runs models
-    factory: Arc<Mutex<Py<PyAny>>>,
+pub struct PyFunctionRunner {
+    /// Python callable that runs the model and returns its outputs
+    function: Arc<Mutex<Py<PyAny>>>,
     /// Parameter names in indexed order
     parameter_names: Vec<String>,
     /// Output variable names to extract
@@ -53,14 +52,14 @@ pub struct PyModelRunner {
 }
 
 #[pymethods]
-impl PyModelRunner {
-    /// Create a new model runner.
+impl PyFunctionRunner {
+    /// Create a new function runner.
     ///
     /// Parameters
     /// ----------
-    /// model_factory : callable
+    /// function : callable
     ///     Python function that takes a dict of parameters and returns a dict of outputs.
-    ///     Signature: `model_factory(parameters: dict[str, float]) -> dict[str, dict[float, float]]`
+    ///     Signature: `function(parameters: dict[str, float]) -> dict[str, dict[float, float]]`
     ///     The outer dict keys are variable names, inner dict keys are times.
     /// parameter_names : list[str]
     ///     Names of parameters in the order they appear in parameter vectors
@@ -69,13 +68,13 @@ impl PyModelRunner {
     ///
     /// Returns
     /// -------
-    /// ModelRunner
-    ///     A new model runner instance
+    /// FunctionRunner
+    ///     A new function runner instance
     ///
     /// Raises
     /// ------
     /// ValueError
-    ///     If model_factory is not callable
+    ///     If function is not callable
     ///
     /// Example
     /// -------
@@ -84,8 +83,8 @@ impl PyModelRunner {
     ///     temp = parameters["sensitivity"] * parameters["forcing"]
     ///     return {"Surface Air Temperature Change": {2020.0: temp}}
     ///
-    /// runner = ModelRunner(
-    ///     model_factory=my_model,
+    /// runner = FunctionRunner(
+    ///     function=my_model,
     ///     parameter_names=["sensitivity", "forcing"],
     ///     output_variables=["Surface Air Temperature Change"]
     /// )
@@ -93,17 +92,16 @@ impl PyModelRunner {
     #[new]
     fn new(
         py: Python<'_>,
-        model_factory: Py<PyAny>,
+        function: Py<PyAny>,
         parameter_names: Vec<String>,
         output_variables: Vec<String>,
     ) -> PyResult<Self> {
-        // Verify callable
-        if !model_factory.bind(py).is_callable() {
-            return Err(PyValueError::new_err("model_factory must be callable"));
+        if !function.bind(py).is_callable() {
+            return Err(PyValueError::new_err("function must be callable"));
         }
 
         Ok(Self {
-            factory: Arc::new(Mutex::new(model_factory)),
+            function: Arc::new(Mutex::new(function)),
             parameter_names,
             output_variables,
             interrupt: Arc::new(Mutex::new(None)),
@@ -134,7 +132,7 @@ impl PyModelRunner {
 
     fn __repr__(&self) -> String {
         format!(
-            "ModelRunner(parameter_names={:?}, output_variables={:?})",
+            "FunctionRunner(parameter_names={:?}, output_variables={:?})",
             self.parameter_names, self.output_variables
         )
     }
@@ -173,11 +171,10 @@ impl PyModelRunner {
             param_dict.set_item(name, value)?;
         }
 
-        // Call factory and return result directly
-        let factory = self.factory.lock().unwrap();
-        let result = factory.bind(py).call1((param_dict,)).map_err(|e| {
+        let function = self.function.lock().unwrap();
+        let result = function.bind(py).call1((param_dict,)).map_err(|e| {
             if e.is_instance_of::<PyException>(py) {
-                PyValueError::new_err(format!("Model factory failed: {}", e))
+                PyValueError::new_err(format!("Model function failed: {}", e))
             } else {
                 e
             }
@@ -187,7 +184,7 @@ impl PyModelRunner {
     }
 }
 
-impl PyModelRunner {
+impl PyFunctionRunner {
     /// Take the interrupt raised during the last run, if any.
     pub(crate) fn take_interrupt(&self) -> Option<PyErr> {
         self.interrupt.lock().unwrap().take()
@@ -197,19 +194,19 @@ impl PyModelRunner {
         self.interrupt.lock().unwrap().is_some()
     }
 
-    /// Call the factory, keeping a KeyboardInterrupt, SystemExit or pending signal to re-raise.
-    fn call_factory<'py>(
+    /// Call the function, keeping a KeyboardInterrupt, SystemExit or pending signal to re-raise.
+    fn call_function<'py>(
         &self,
         py: Python<'py>,
         param_dict: Bound<'py, PyDict>,
     ) -> Result<Bound<'py, PyAny>> {
-        let factory = self.factory.lock().unwrap();
+        let function = self.function.lock().unwrap();
         let result = py
             .check_signals()
-            .and_then(|()| factory.bind(py).call1((param_dict,)));
+            .and_then(|()| function.bind(py).call1((param_dict,)));
         result.map_err(|e| {
             if e.is_instance_of::<PyException>(py) {
-                Error::ModelError(format!("Model factory failed: {}", e))
+                Error::ModelError(format!("Model function failed: {}", e))
             } else {
                 let message = e.to_string();
                 *self.interrupt.lock().unwrap() = Some(e);
@@ -219,7 +216,7 @@ impl PyModelRunner {
     }
 }
 
-impl ModelRunner for PyModelRunner {
+impl ModelRunner for PyFunctionRunner {
     fn parameter_names(&self) -> &[String] {
         &self.parameter_names
     }
@@ -243,12 +240,12 @@ impl ModelRunner for PyModelRunner {
                 })?;
             }
 
-            let result = self.call_factory(py, param_dict)?;
+            let result = self.call_function(py, param_dict)?;
 
             // Parse result: dict[str, dict[float, float]]
             let result_dict = result
                 .cast::<PyDict>()
-                .map_err(|_| Error::ModelError("Model factory must return a dict".to_string()))?;
+                .map_err(|_| Error::ModelError("Model function must return a dict".to_string()))?;
 
             let mut output = ModelOutput::new();
 
@@ -409,7 +406,7 @@ impl PyRunner {
         self.0.take_interrupt().map(PyErr::from)
     }
 
-    /// Keep a pending signal's exception, as the factory runner does before each proposal,
+    /// Keep a pending signal's exception, as the function runner does before each proposal,
     /// so the runner's next run stops.
     fn check_signals(&self) {
         if let Err(err) = Python::attach(|py| py.check_signals()) {
@@ -421,7 +418,7 @@ impl PyRunner {
 /// Either runner an estimator accepts from Python.
 #[derive(FromPyObject, Clone)]
 pub enum AnyRunner {
-    Factory(PyModelRunner),
+    Function(PyFunctionRunner),
     Template(PyRunner),
 }
 
@@ -429,7 +426,7 @@ impl AnyRunner {
     /// Take the interrupt raised during the last run, if any.
     pub(crate) fn take_interrupt(&self) -> Option<PyErr> {
         match self {
-            Self::Factory(runner) => runner.take_interrupt(),
+            Self::Function(runner) => runner.take_interrupt(),
             Self::Template(runner) => runner.take_interrupt(),
         }
     }
@@ -438,14 +435,14 @@ impl AnyRunner {
 impl ModelRunner for AnyRunner {
     fn parameter_names(&self) -> &[String] {
         match self {
-            Self::Factory(runner) => ModelRunner::parameter_names(runner),
+            Self::Function(runner) => ModelRunner::parameter_names(runner),
             Self::Template(runner) => runner.0.parameter_names(),
         }
     }
 
     fn run(&self, parameters: &[f64]) -> Result<ModelOutput> {
         match self {
-            Self::Factory(runner) => runner.run(parameters),
+            Self::Function(runner) => runner.run(parameters),
             Self::Template(runner) => {
                 runner.check_signals();
                 runner.0.run(parameters)
@@ -455,7 +452,7 @@ impl ModelRunner for AnyRunner {
 
     fn run_batch(&self, parameter_sets: &[Vec<f64>]) -> Vec<Result<ModelOutput>> {
         match self {
-            Self::Factory(runner) => runner.run_batch(parameter_sets),
+            Self::Function(runner) => runner.run_batch(parameter_sets),
             Self::Template(runner) => {
                 runner.check_signals();
                 runner.0.run_batch(parameter_sets)

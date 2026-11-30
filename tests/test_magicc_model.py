@@ -20,7 +20,7 @@ from rscm.names import (
     SECTORS,
     prescribed,
 )
-from rscm.spec import diff, run_all
+from rscm.spec import collection
 from rscm.validation import InputValidationError, IssueKind
 
 # MAGICC7 harmonises prescribed forcing in 2019.
@@ -42,13 +42,6 @@ def emissions():
 @pytest.fixture(scope="module")
 def input_files():
     return full.load_inputs()
-
-
-@pytest.fixture(scope="module")
-def translated(emissions, input_files):
-    return full.from_magicc7(
-        TimeAxis.from_values(YEARS), emissions, input_files=input_files
-    )
 
 
 def _translate(emissions, input_files, **options):
@@ -80,54 +73,50 @@ def run(config, inputs, layout, driven=emissions_driven):
     return member
 
 
-def setup_issues(config, inputs, years=YEARS):
+def setup_issues(config, inputs, layout):
     with pytest.raises(InputValidationError) as error:
-        emissions_driven.setup_model(config, inputs, TimeAxis.from_values(years))
+        spec = emissions_driven.spec(config, layout)
+        model.prescribe(spec, inputs, TimeAxis.from_values(YEARS))
     return {(i.kind, i.location): i.message for i in error.value.issues}
 
 
-def test_setup_builds_an_unrun_model(translated):
-    config, inputs = translated
-    model = emissions_driven.setup_model(
-        config, inputs, TimeAxis.from_values(YEARS)
-    ).build()
+def test_instantiate_gives_an_unrun_model(configured):
+    member = instantiate(*configured)
 
-    assert not model.finished()
-    model.run()
-    assert model.finished()
+    assert not member.finished()
+    member.run()
+    assert member.finished()
 
 
-def test_setup_model_rejects_unknown_components(translated):
-    config, inputs = translated
+def test_spec_rejects_unknown_components(configured):
+    config, _, layout = configured
     config = {**config, "components": {**config["components"], "Unknown": {}}}
 
     with pytest.raises(ValueError, match="not in this model: Unknown"):
-        emissions_driven.setup_model(config, inputs, TimeAxis.from_values(YEARS))
+        emissions_driven.spec(config, layout)
 
 
-def test_setup_model_rejects_missing_components(translated):
-    config, inputs = translated
+def test_spec_rejects_missing_components(configured):
+    config, _, layout = configured
     components = dict(config["components"])
     del components["ClimateUDEB"]
 
     with pytest.raises(ValueError, match="no parameters for components: ClimateUDEB"):
-        emissions_driven.setup_model(
-            {**config, "components": components}, inputs, TimeAxis.from_values(YEARS)
-        )
+        emissions_driven.spec({**config, "components": components}, layout)
 
 
-def test_setup_model_rejects_inputs_off_the_axis(translated):
-    config, inputs = translated
+def test_prescribe_rejects_inputs_off_the_axis(configured):
+    config, inputs, layout = configured
     name = next(iter(inputs))
     values, unit = inputs[name]
 
-    found = setup_issues(config, {**inputs, name: (values[:-1], unit)})
+    found = setup_issues(config, {**inputs, name: (values[:-1], unit)}, layout)
 
     assert set(found) == {(IssueKind.SHAPE, name)}
 
 
-def test_setup_model_reports_bad_inputs_together(translated):
-    config, inputs = translated
+def test_prescribe_reports_bad_inputs_together(configured):
+    config, inputs, layout = configured
     co2 = "Emissions|CO2|Fossil"
     values, unit = inputs[co2]
     nan = np.array(values, dtype=np.float64)
@@ -142,6 +131,7 @@ def test_setup_model_reports_bad_inputs_together(translated):
             "Emissions|CH4": (columns, "Mt CH4 / yr"),
             "Emissions|CO2|Fosil": (values, unit),
         },
+        layout,
     )
 
     assert set(found) == {
@@ -153,8 +143,8 @@ def test_setup_model_reports_bad_inputs_together(translated):
     assert co2 in found[(IssueKind.UNKNOWN_KEY, "Emissions|CO2|Fosil")]
 
 
-def test_setup_model_needs_components():
-    found = setup_issues({}, {})
+def test_spec_needs_components():
+    found = setup_issues({}, {}, {})
 
     assert set(found) == {
         (IssueKind.MISSING, "components"),
@@ -162,16 +152,17 @@ def test_setup_model_needs_components():
     }
 
 
-def test_setup_model_rejects_a_series_off_the_axis(translated):
-    config, inputs = translated
+def test_prescribe_rejects_a_series_off_the_axis(configured):
+    config, inputs, layout = configured
     name = "Emissions|CO2|Fossil"
     values, unit = inputs[name]
     aligned = pd.Series(values, index=YEARS)
-    emissions_driven.setup_model(
-        config, {**inputs, name: (aligned, unit)}, TimeAxis.from_values(YEARS)
+    spec = emissions_driven.spec(config, layout)
+    model.prescribe(
+        spec, {**inputs, name: (aligned, unit)}, TimeAxis.from_values(YEARS)
     )
 
-    found = setup_issues(config, {**inputs, name: (aligned[::-1], unit)})
+    found = setup_issues(config, {**inputs, name: (aligned[::-1], unit)}, layout)
 
     assert set(found) == {(IssueKind.SHAPE, name)}
 
@@ -181,12 +172,12 @@ def test_setup_model_rejects_a_series_off_the_axis(translated):
     [pd.Series([], dtype=float), pd.Series(1.0, index=[f"y{y:g}" for y in YEARS])],
     ids=["empty", "text-index"],
 )
-def test_setup_model_names_a_series_with_a_bad_index(translated, series):
-    config, inputs = translated
+def test_prescribe_names_a_series_with_a_bad_index(configured, series):
+    config, inputs, layout = configured
     name = "Emissions|CO2|Fossil"
     unit = inputs[name][1]
 
-    found = setup_issues(config, {**inputs, name: (series, unit)})
+    found = setup_issues(config, {**inputs, name: (series, unit)}, layout)
 
     assert set(found) == {(IssueKind.SHAPE, name)}
 
@@ -261,30 +252,18 @@ def test_initial_forcing_of_a_sum_of_agent_goes_to_its_first_variable():
     }
 
 
-def test_setups_differ_only_in_switch_years(translated):
-    config, inputs = translated
+def test_specs_differ_only_in_switch_years(configured):
+    config, inputs, layout = configured
     time_axis = TimeAxis.from_values(YEARS)
-    emissions = emissions_driven.setup_model(config, inputs, time_axis)
-    concentrations = concentration_driven.setup_model(config, inputs, time_axis)
+    emissions = emissions_driven.spec(config, layout)
+    concentrations = concentration_driven.spec(config, layout)
 
-    lines = diff(emissions, concentrations).splitlines()[1:]
+    lines = emissions.diff(concentrations).splitlines()[1:]
     assert len(lines) == 6
     assert all("switch_year" in line and line.endswith("-> inf") for line in lines)
-    assert all(i.supplied for i in emissions.prescribed_inputs())
-
-
-def test_run_all_matches_running_each_setup(translated):
-    config, inputs = translated
-    time_axis = TimeAxis.from_values(YEARS)
-    setups = [
-        module.setup_model(config, inputs, time_axis)
-        for module in (emissions_driven, concentration_driven)
-    ] * 2
-    for setup, actual in zip(setups, run_all(setups, n_threads=2), strict=True):
-        np.testing.assert_array_equal(
-            actual.timeseries().get_timeseries_by_name(ERF).values(),
-            setup.run().timeseries().get_timeseries_by_name(ERF).values(),
-        )
+    data = collection(model.prescribe(emissions, inputs, time_axis))
+    builder = emissions.builder(time_axis).with_prescribed_collection(data)
+    assert all(i.supplied for i in builder.prescribed_inputs())
 
 
 def test_ipcctar_runs_from_an_initial_co2_below_the_olbl_range(emissions, input_files):

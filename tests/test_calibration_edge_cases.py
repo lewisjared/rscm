@@ -13,9 +13,9 @@ from rscm.calibrate import (
     Bound,
     Chain,
     EnsembleSampler,
+    FunctionRunner,
     GaussianLikelihood,
     LogNormal,
-    ModelRunner,
     Normal,
     Observation,
     Optimiser,
@@ -56,7 +56,7 @@ def parameters():
 
 @pytest.fixture
 def sampler(parameters, target):
-    runner = ModelRunner(linear, ["a"], ["y"])
+    runner = FunctionRunner(linear, ["a"], ["y"])
     return EnsembleSampler(parameters, runner, GaussianLikelihood(), target)
 
 
@@ -171,7 +171,7 @@ class TestNonFiniteInput:
 
     @pytest.mark.parametrize("a", [NAN, math.inf, 1.0])
     def test_stretch_parameter_rejects_invalid(self, parameters, target, a):
-        runner = ModelRunner(linear, ["a"], ["y"])
+        runner = FunctionRunner(linear, ["a"], ["y"])
         with pytest.raises(ValueError, match="greater than 1"):
             EnsembleSampler.with_stretch_parameter(
                 parameters, runner, GaussianLikelihood(), target, a
@@ -189,7 +189,7 @@ class TestInterrupts:
                 raise exception
             return linear(p)
 
-        runner = ModelRunner(model, ["a"], ["y"])
+        runner = FunctionRunner(model, ["a"], ["y"])
         sampler = EnsembleSampler(parameters, runner, GaussianLikelihood(), target)
         with pytest.raises(exception):
             sampler.run(10, WalkerInit.from_prior())
@@ -199,7 +199,7 @@ class TestInterrupts:
         def model(p):
             raise KeyboardInterrupt
 
-        runner = ModelRunner(model, ["a"], ["y"])
+        runner = FunctionRunner(model, ["a"], ["y"])
         estimator = PointEstimator(parameters, runner, GaussianLikelihood(), target)
         with pytest.raises(KeyboardInterrupt):
             estimator.optimise(Optimiser.random_search(), 10)
@@ -216,7 +216,7 @@ class TestFailedEvaluations:
                 raise RuntimeError("boom mid")  # noqa: TRY003
             return linear(p)
 
-        runner = ModelRunner(model, ["a"], ["y"])
+        runner = FunctionRunner(model, ["a"], ["y"])
         sampler = EnsembleSampler(parameters, runner, GaussianLikelihood(), target)
         with pytest.warns(RuntimeWarning, match="boom mid"):
             chain = sampler.run(3, WalkerInit.from_prior())
@@ -238,7 +238,7 @@ class TestFailedEvaluations:
                 raise RuntimeError("every other")  # noqa: TRY003
             return linear(p)
 
-        runner = ModelRunner(model, ["a"], ["y"])
+        runner = FunctionRunner(model, ["a"], ["y"])
         estimator = PointEstimator(parameters, runner, GaussianLikelihood(), target)
         with pytest.warns(RuntimeWarning, match="every other"):
             result = estimator.optimise(Optimiser.random_search(), 10)
@@ -249,7 +249,7 @@ class TestFailedEvaluations:
 class TestParameterNames:
     def test_swapped_order_maps_by_name(self, target):
         parameters = ParameterSet({"a": Uniform(0.0, 5.0), "b": Uniform(100.0, 200.0)})
-        runner = ModelRunner(two_parameter, ["b", "a"], ["y"])
+        runner = FunctionRunner(two_parameter, ["b", "a"], ["y"])
         sampler = EnsembleSampler(parameters, runner, GaussianLikelihood(), target)
         chain = sampler.run(3, WalkerInit.from_prior())
         assert chain.parameter_names == ["a", "b"]
@@ -261,7 +261,7 @@ class TestParameterNames:
 
     @pytest.mark.parametrize("names", [["b"], ["a", "b"], ["a", "a"]])
     def test_mismatched_names_raise(self, parameters, target, names):
-        runner = ModelRunner(linear, names, ["y"])
+        runner = FunctionRunner(linear, names, ["y"])
         with pytest.raises(ValueError, match="parameter_names"):
             EnsembleSampler(parameters, runner, GaussianLikelihood(), target)
         with pytest.raises(ValueError, match="parameter_names"):
@@ -280,7 +280,7 @@ class TestCheckpoint:
         sampler.run_with_checkpoint(4, WalkerInit.from_prior(), 1, 2, path)
         other = EnsembleSampler(
             ParameterSet({"b": Uniform(0.0, 5.0)}),
-            ModelRunner(lambda p: linear({"a": p["b"]}), ["b"], ["y"]),
+            FunctionRunner(lambda p: linear({"a": p["b"]}), ["b"], ["y"]),
             GaussianLikelihood(),
             target,
         )
@@ -306,7 +306,7 @@ class TestSeed:
         np.testing.assert_array_equal(a.flat_samples(), b.flat_samples())
 
     def test_point_estimation_seed(self, parameters, target):
-        runner = ModelRunner(linear, ["a"], ["y"])
+        runner = FunctionRunner(linear, ["a"], ["y"])
         results = [
             PointEstimator(parameters, runner, GaussianLikelihood(), target).optimise(
                 Optimiser.random_search(), 10, seed=3
@@ -381,7 +381,7 @@ class TestSmallFixes:
         assert chain.n_iterations == 6
 
     def test_optimise_zero_samples(self, parameters, target):
-        runner = ModelRunner(linear, ["a"], ["y"])
+        runner = FunctionRunner(linear, ["a"], ["y"])
         estimator = PointEstimator(parameters, runner, GaussianLikelihood(), target)
         with pytest.raises(ValueError, match="n_samples"):
             estimator.optimise(Optimiser.random_search(), 0)

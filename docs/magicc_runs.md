@@ -15,8 +15,8 @@ into either model.
 `rscm.run_one` runs one configuration and returns the run `Model`.
 `rscm.run_ensemble` runs a table of members in several scenarios in parallel,
 compiling each model once rather than once per member.
-`rscm.magicc.full.from_magicc7` gives the same translation as a plain `config` and `inputs`,
-which [inspecting a model](#inspecting-a-model-before-building) builds a setup from.
+`rscm.magicc.full.translate_configuration` and `translate_inputs` give the same translation
+as a plain `config` and `inputs`, see [Configuration and inputs](#configuration-and-inputs).
 
 The [coupled MAGICC model](notebooks/magicc_coupled_model.py) tutorial wires the components in by hand.
 The [module specifications](modules/README.md) describe each MAGICC7 module and its implementation status.
@@ -50,7 +50,7 @@ temperature = timeseries["Surface Air Temperature Change"].global_mean().values(
 results = timeseries.to_dataframe(global_mean=True)
 ```
 
-`structure` holds what chooses the model: the keyword arguments of `from_magicc7` but the emissions.
+`structure` holds what chooses the model: the keyword arguments of `full.translate_configuration`.
 It must hold `time_axis`, although `run_one` takes the time axis as an argument too.
 It must also hold `natural_emissions`, the natural CH4 and N2O emissions that close MAGICC7's budget,
 which `magicc7.natural_emissions(structure, emissions)` calculates.
@@ -106,7 +106,7 @@ Their grid weights are always MAGICC7's default land fractions, 42% of the north
 and 21% of the southern, as `prescribed.area_fractions()` gives.
 Overriding the `ClimateUDEB` land fractions in the configuration does not change them.
 
-The keys of `structure`, like the keyword arguments of `from_magicc7`, override MAGICC7's setup:
+The keys of `structure` override MAGICC7's setup:
 
 - `parameters` takes MAGICC7 configuration names in lower case, such as `core_climatesensitivity`.
   `run_one`'s own `parameters` takes the same names for one member, see [Ensembles](#ensembles).
@@ -147,7 +147,7 @@ which `full.nitrate_cloud_inputs` gives on the time axis.
 Its parameters hold the nitrate and cloud factors, harmonisation targets, weights and patterns,
 so these also follow a change on the built configuration.
 The component also writes nitrate's efficacy pattern from its forcing in
-`nitrate.efficacy_pattern_year`, which `from_magicc7` sets to `rf_regions_normyear`.
+`nitrate.efficacy_pattern_year`, which the translation sets to `rf_regions_normyear`.
 `ForcingAggregation`'s nitrate agent reads it with `pattern_variable`, so each member sets its own.
 With the year unset, the build drops `pattern_variable` and the agent keeps its `regional_pattern`.
 `initial_forcing` cannot hold the nitrate agent, because its pattern is known only once the run starts.
@@ -222,8 +222,8 @@ A list key, such as `slr_expansion_params`, gives one parameter per element, nam
 ## Validation and exit codes
 
 `magicc7.spec` and `magicc7.inputs` check the configuration, emissions and input files
-before anything is built, as `from_magicc7` does.
-It collects every problem and raises them together as one `rscm.validation.InputValidationError`,
+before anything is built.
+They collect every problem and raises them together as one `rscm.validation.InputValidationError`,
 a `ValueError` whose `issues` name the kind, location and reason of each.
 Its `exit_code` follows BSD `sysexits.h`, from the first issue:
 
@@ -248,10 +248,10 @@ onto its first or last year.
 
 ## Configuration and inputs
 
-`full.from_magicc7` takes the time axis, the emissions and the other keys of a structure as keyword arguments,
-all but `natural_emissions`, which it calculates.
-It returns the translation as plain data,
-the `config` and `inputs` that [inspecting a model](#inspecting-a-model-before-building) builds a setup from.
+`magicc7.spec` builds on `full.translate_configuration`, which returns the translation as plain data.
+It takes the keys of a structure as keyword arguments and returns a `config` and a `Translation`.
+`full.translate_inputs(translation, emissions)` gives the `inputs`,
+and `full.input_layout(translation)` the unit and grid of each one.
 The configuration is a dict that can be edited before building:
 
 - `components` maps each component name, such as `"TerrestrialCarbon"`, to its Rust parameters.
@@ -276,10 +276,29 @@ The configuration is a dict that can be edited before building:
   every F-gas follows `rf_regions_fgas`, and the F-gas forcing starts from zero.
 
 ```python
-config, inputs = full.from_magicc7(
-    time_axis, emissions, parameters={"core_climatesensitivity": 3.0}
+from rscm.magicc import emissions_driven, model
+
+config, translation = full.translate_configuration(
+    time_axis,
+    natural_emissions=structure["natural_emissions"],
+    parameters={"core_climatesensitivity": 3.0},
 )
 config["components"]["ClimateUDEB"]["ecs"] = 2.5
+inputs = full.translate_inputs(translation, emissions)
+spec = emissions_driven.spec(config, full.input_layout(translation))
+prescribed = model.prescribe(spec, inputs, time_axis)
+```
+
+`rscm.run_one` takes an adapter, so run the edited spec through a template:
+
+```python
+from rscm.core import PrescribedLayout
+from rscm.spec import collection
+
+data = collection(prescribed)
+template = spec.compile(time_axis, PrescribedLayout.of(data))
+edited = template.instantiate(template.prepare(data))
+edited.run()
 ```
 
 A MAGICC7 parameter in `magicc7.parameters` needs no edit, because each member patches it in.
@@ -297,47 +316,37 @@ and forcing uses the concentrations at its end.
 
 ## Inspecting a model before building
 
-`setup_model` returns the model as data: its components with the parameters they are built from,
-its lags, initial values and prescribed data.
-Printing it summarises them and names any input that nothing supplies.
+A spec is the model as data: its components with the parameters they are built from,
+its lags and its initial values.
+`spec.describe()` summarises them.
 
 ```python
-from rscm.magicc import concentration_driven, emissions_driven
-from rscm.spec import diff
-
-setup = emissions_driven.setup_model(config, inputs, time_axis)
-print(setup)
+spec = magicc7.spec(structure)
+print(spec.describe())
 ```
 
 ```text
 MAGICC emissions-driven
-  time axis  1750 to 2101, 351 steps
   components (13, in the order added)
     Permafrost           18 parameters
     CH4Chemistry         18 parameters
     ...
-    ClimateUDEB          29 parameters
+    ClimateUDEB          28 parameters
   lags (3)
     Surface Air Temperature Change -> every consumer
     Atmospheric Concentrations|CO2 -> TerrestrialCarbon, OceanCarbon
     Equilibrium Climate Sensitivity -> ForcingAggregation
-  prescribed data (126)
-    Effective Radiative Forcing            10
-    Emissions                              64
-    Optical Thickness                      8
-    Prescribed Atmospheric Concentrations  44
-  missing inputs: none
-  initial values: 57 scalar, 1 gridded
+  initial values: 52 scalar, 0 gridded
 ```
 
-`setup.spec.components["CO2Budget"].parameters` gives one component's parameters,
-and `setup.prescribed_inputs()` lists every input no component produces,
-with its unit, its consumers and whether the setup supplies it.
-`diff` shows what changes between two setups.
+`spec.components["CO2Budget"].parameters` gives one component's parameters,
+and `spec.builder(time_axis).prescribed_inputs()` lists every input no component produces,
+with its unit and its consumers.
+`spec.diff(other)` shows what changes between two specs.
 Here the concentration-driven model differs only in its switch years:
 
 ```python
-print(diff(setup, concentration_driven.setup_model(config, inputs, time_axis)))
+print(spec.diff(magicc7.spec({**structure, "concentration_driven": True})))
 ```
 
 ```text
@@ -350,8 +359,7 @@ MAGICC emissions-driven -> MAGICC concentration-driven
   ~ CO2Budget.concentration_switch_year: 2015.0 -> inf
 ```
 
-`setup.build()` returns the unrun model and `setup.run()` the run one.
-To change the model, edit the configuration and call `setup_model` again,
+To change the model, change the structure or the configuration and build the spec again,
 because the initial values follow from the parameters and the first year's forcing.
 
 ## Emissions-driven model
@@ -360,7 +368,7 @@ because the initial values follow from the parameters and the first year's forci
 forcing aggregation with efficacies and regional patterns, and ClimateUDEB with monthly volcanic forcing.
 Its module docstring lists the role of each component.
 
-Like MAGICC7's default configuration, `from_magicc7` prescribes the concentrations of CO2,
+Like MAGICC7's default configuration, the translation prescribes the concentrations of CO2,
 CH4, N2O and every halocarbon up to 2015 from the packaged input files,
 and the model calculates them from emissions afterwards.
 `co2_switchfromconc2emis_year` and its `ch4`, `n2o`, `fgas` and `mhalo` counterparts move the switch.
@@ -392,7 +400,7 @@ and NOx, CO and NMVOC drive tropospheric ozone.
 
 ## MAGICC7 switches
 
-`from_magicc7` maps these MAGICC7 switches:
+The translation maps these MAGICC7 switches:
 
 - `core_co2ch4n2o_rfmethod` selects the GHG forcing formulas:
   OLBL (after Etminan et al., 2016, the default) or IPCCTAR (from the IPCC Third Assessment Report).
@@ -426,12 +434,12 @@ and NOx, CO and NMVOC drive tropospheric ozone.
   `full.THERMAL_EXPANSION_FILES` lists the files RSCM knows.
 
 With `Permafrost`, set `include_permafrost` on `CH4Chemistry`, `CH4Oxidation`, `OceanCarbon`
-and `CO2Budget` to feed permafrost emissions back, as `from_magicc7` does.
+and `CO2Budget` to feed permafrost emissions back, as the translation does.
 They then read `Emissions|CH4|Permafrost` and `Emissions|CO2|Permafrost`.
 
 ## MAGICC7 bugs
 
-`from_magicc7` reproduces the known bugs of MAGICC7 v7.5.3 by default, so its runs match that release.
+The translation reproduces the known bugs of MAGICC7 v7.5.3 by default, so its runs match that release.
 `full.MAGICC7_BUGS` names and describes each:
 
 - `unset_lamcalc_error`: LAMCALC reads its first error before setting it.
@@ -452,7 +460,7 @@ Add `natural_emissions` to the structure as in [the first run](#running-a-magicc
 The LAMCALC and Antarctic bugs set an `include_*` parameter of the component they affect,
 `ClimateUDEB` and `ForcingAggregation` for LAMCALC and `SeaLevelRise` for Antarctic discharge.
 The components default to reproducing them too.
-The NH3 bug changes the deposition input that `from_magicc7` builds.
+The NH3 bug changes the deposition input that the translation builds.
 
 ## Agreement with MAGICC7
 

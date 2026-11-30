@@ -8,12 +8,12 @@ import pytest
 from rscm.core import (
     GridType,
     InterpolationStrategy,
-    TimeAxis,
+    PrescribedLayout,
     Timeseries,
     VariableSchema,
 )
 from rscm.example_components import LinearConcentration
-from rscm.spec import ComponentSpec, Lag, ModelSpec, _flatten, diff
+from rscm.spec import ComponentSpec, Lag, ModelSpec, _flatten, collection
 from rscm.two_layer import TwoLayerBuilder
 
 TWO_LAYER = {
@@ -46,34 +46,33 @@ def forcing(time_axis):
     )
 
 
-def test_setup_lists_prescribed_inputs(spec, forcing, time_axis):
-    unbound = spec.bind({}, time_axis)
-    (needed,) = unbound.prescribed_inputs()
+def test_builder_lists_prescribed_inputs(spec, time_axis):
+    (needed,) = spec.builder(time_axis).prescribed_inputs()
     assert (needed.definition.name, needed.consumers, needed.supplied) == (
         ERF,
         ["TwoLayer"],
         False,
     )
-    assert f"missing inputs: {ERF}" in str(unbound)
     with pytest.raises(ValueError, match=ERF):
-        unbound.build()
-
-    setup = spec.bind({ERF: forcing}, time_axis)
-    assert [i.supplied for i in setup.prescribed_inputs()] == [True]
-    assert setup.run().finished()
+        spec.builder(time_axis).build()
 
 
-def test_describe(spec, forcing, time_axis):
-    assert str(spec.bind({ERF: forcing}, time_axis)) == "\n".join(
+def test_collection_compiles_and_runs(spec, forcing, time_axis):
+    data = collection({ERF: forcing})
+    assert list(data) == [ERF]
+    template = spec.compile(time_axis, PrescribedLayout.of(data))
+    model = template.instantiate(template.prepare(data))
+    model.run()
+    assert model.finished()
+
+
+def test_describe(spec):
+    assert spec.describe() == "\n".join(
         [
             "Two layer",
-            "  time axis  1850 to 2000, 30 steps",
             "  components (1, in the order added)",
             "    TwoLayer  6 parameters",
             "  lags (0)",
-            "  prescribed data (1)",
-            f"    {ERF}  1",
-            "  missing inputs: none",
             "  initial values: 2 scalar, 0 gridded",
         ]
     )
@@ -89,38 +88,35 @@ def test_grid_weights_are_keyed_by_grid():
     assert spec.grid_weights[GridType.FourBox] == [0.25] * 4
 
 
-def test_diff(spec, forcing, time_axis):
-    a = spec.bind({ERF: forcing}, time_axis)
+def test_diff(spec):
     b = ModelSpec(
         components={
             "TwoLayer": ComponentSpec(TwoLayerBuilder, {**TWO_LAYER, "lambda0": 1.2})
         },
         lags=(Lag("Surface Air Temperature Change"),),
         name="Two layer, stronger feedback",
-    ).bind({}, time_axis)
+    )
 
-    assert diff(a, b) == "\n".join(
+    assert spec.diff(b) == "\n".join(
         [
             "Two layer -> Two layer, stronger feedback",
             "  ~ TwoLayer.lambda0: 1.0 -> 1.2",
             "  ~ initial values: 2 removed",
             "  + lag Surface Air Temperature Change -> every consumer",
-            f"  - prescribed {ERF}",
         ]
     )
-    assert diff(a, a).endswith("identical")
+    assert spec.diff(spec).endswith("identical")
 
 
-def test_diff_reports_replaced_builders_and_grid_values(spec, time_axis):
-    a = spec.bind({}, time_axis)
+def test_diff_reports_replaced_builders_and_grid_values(spec):
     b = ModelSpec(
         components={"TwoLayer": ComponentSpec(LinearConcentration, TWO_LAYER)},
         initial_values=spec.initial_values,
         initial_grid_values={"Forcing": [1.0, 2.0, 3.0, 4.0]},
         name="Two layer",
-    ).bind({}, time_axis)
+    )
 
-    assert diff(a, b).splitlines()[1:] == [
+    assert spec.diff(b).splitlines()[1:] == [
         "  ~ TwoLayer: TwoLayerBuilder -> LinearConcentration",
         "  ~ initial grid values: 1 added",
     ]
@@ -160,32 +156,32 @@ def test_spec_shares_read_only_arrays():
     assert component.parameters["objects"] is not objects
 
 
-def test_diff_compares_arrays(spec, time_axis):
+def test_diff_compares_arrays(spec):
     def setup(values):
         parameters = {**TWO_LAYER, "values": np.array(values)}
         return dataclasses.replace(
             spec, components={"TwoLayer": ComponentSpec(TwoLayerBuilder, parameters)}
-        ).bind({}, time_axis)
+        )
 
     a = setup([1.0] * 5)
-    assert diff(a, setup([1.0] * 5)).endswith("identical")
-    assert diff(a, setup([2.0] * 5)).splitlines()[1:] == [
+    assert a.diff(setup([1.0] * 5)).endswith("identical")
+    assert a.diff(setup([2.0] * 5)).splitlines()[1:] == [
         "  ~ TwoLayer.values: <5 values> -> <5 values>"
     ]
-    assert diff(setup(0.1), setup(0.2)).splitlines()[1:] == [
+    assert setup(0.1).diff(setup(0.2)).splitlines()[1:] == [
         "  ~ TwoLayer.values: array(0.1) -> array(0.2)"
     ]
-    assert diff(setup(["a"]), setup(["a"])).endswith("identical")
+    assert setup(["a"]).diff(setup(["a"])).endswith("identical")
 
 
-def test_diff_shows_ragged_lists(spec, time_axis):
+def test_diff_shows_ragged_lists(spec):
     def setup(values):
         parameters = {**TWO_LAYER, "values": values}
         return dataclasses.replace(
             spec, components={"TwoLayer": ComponentSpec(TwoLayerBuilder, parameters)}
-        ).bind({}, time_axis)
+        )
 
-    assert diff(setup([[1], [2, 3]]), setup([[1], [2, 4]])).splitlines()[1:] == [
+    assert setup([[1], [2, 3]]).diff(setup([[1], [2, 4]])).splitlines()[1:] == [
         "  ~ TwoLayer.values: [[1], [2, 3]] -> [[1], [2, 4]]"
     ]
 
@@ -204,16 +200,14 @@ def test_flatten_keeps_identities_that_share_a_last_segment():
     }
 
 
-def test_diff_reports_time_axis_grid_weights_and_schema(spec, time_axis):
+def test_diff_reports_grid_weights_and_schema(spec):
     schema = VariableSchema()
     schema.add_variable("Forcing", "W/m^2")
     other = dataclasses.replace(
         spec, grid_weights={GridType.FourBox: [0.25] * 4}, schema=schema
     )
-    shorter = TimeAxis.from_values(np.asarray(time_axis.values())[:-1])
 
-    assert diff(spec.bind({}, time_axis), other.bind({}, shorter)).splitlines()[1:] == [
-        "  ~ time axis: 1850 to 2000, 30 steps -> 1850 to 1995, 29 steps",
+    assert spec.diff(other).splitlines()[1:] == [
         "  ~ FourBox weights: None -> [0.25, 0.25, 0.25, 0.25]",
         "  ~ schema variables: 1 added",
     ]

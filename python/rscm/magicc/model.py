@@ -20,11 +20,11 @@ The inputs map each prescribed variable to its values and unit,
 with one value per time bound.
 Four-box values have four columns and hemispheric values two.
 
-`setup` turns a configuration and inputs into a [ModelSetup][rscm.spec.ModelSetup].
+`spec` turns a configuration into a [ModelSpec][rscm.spec.ModelSpec]
+and `prescribe` turns the inputs into the series it reads.
 [rscm.magicc.emissions_driven][] and [rscm.magicc.concentration_driven][]
-set up the two models from the same configuration.
-[from_magicc7][rscm.magicc.full.from_magicc7] translates a MAGICC7 configuration
-into it.
+make the two models' specs from the same configuration.
+[rscm.magicc.full][] translates a MAGICC7 configuration into it.
 """
 
 from __future__ import annotations
@@ -69,7 +69,7 @@ from rscm.names import (
     SEA_SURFACE_TEMPERATURE,
     SURFACE_AIR_TEMPERATURE_CHANGE,
 )
-from rscm.spec import ComponentSpec, Lag, ModelSetup, ModelSpec
+from rscm.spec import ComponentSpec, Lag, ModelSpec
 from rscm.validation import InputValidationError, Issue, IssueKind, Validator
 
 if TYPE_CHECKING:
@@ -93,7 +93,6 @@ __all__ = [
     "component_specs",
     "prescribe",
     "schema",
-    "setup",
     "spec",
     "with_lags",
 ]
@@ -494,32 +493,3 @@ def _spec(
         schema=schema(components.values(), prescribed) if four_box else None,
         name=name,
     )
-
-
-def setup(  # noqa: PLR0913
-    config: ModelConfig,
-    inputs: Inputs,
-    time_axis: TimeAxis,
-    *,
-    required: Collection[str],
-    optional: Collection[str] = (),
-    name: str = "MAGICC",
-) -> ModelSetup:
-    """Return the setup of the ``required`` and any ``optional`` components.
-
-    ``time_axis`` has annual steps.
-    """
-    check_axis(time_axis)
-    _check_config(config)
-    v = Validator()
-    time = np.asarray(time_axis.values(), dtype=np.float64)
-    prescribed = _on_axis(v, inputs, time)
-    config = _with_nitrate_pattern_source(config)
-    specs = component_specs(config, required=required, optional=optional)
-    components = {key: spec.build() for key, spec in specs.items()}
-    _check_read(v, inputs, components.values())
-    v.raise_if_any()
-    series, _, _ = _prescribe(list(components.values()), prescribed, time_axis)
-    layout = {name: (series[name].unit, _grid_of(series[name])) for name in series}
-    spec = _spec(config, specs, components, layout, name)
-    return spec.bind({name: series[name] for name in series}, time_axis)

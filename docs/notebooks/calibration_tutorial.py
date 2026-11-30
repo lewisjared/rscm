@@ -40,9 +40,9 @@ import pandas as pd
 from rscm.calibrate import (
     Bound,
     EnsembleSampler,
+    FunctionRunner,
     GaussianLikelihood,
     LogNormal,
-    ModelRunner,
     Normal,
     Optimiser,
     ParameterSet,
@@ -187,22 +187,22 @@ for x, y in zip(x_obs, y_obs):
 
 
 # %% [markdown]
-# ### Model Runner
+# ### Function Runner
 #
-# The model factory takes a dict of parameter values and returns the model outputs
+# The model function takes a dict of parameter values and returns the model outputs
 # as `{variable: {time: value}}`, with one entry per observation.
-# `ModelRunner` wraps it for the estimators.
+# `FunctionRunner` wraps it for the estimators.
 
 
 # %%
-def model_factory(param_dict):
+def run_quadratic(param_dict):
     """Run the quadratic model at the observation points."""
     a, b, c = param_dict["a"], param_dict["b"], param_dict["c"]
     return {"y": {float(x): float(quadratic(x, a, b, c)) for x in x_obs}}
 
 
-runner = ModelRunner(
-    model_factory=model_factory,
+runner = FunctionRunner(
+    function=run_quadratic,
     parameter_names=["a", "b", "c"],
     output_variables=["y"],
 )
@@ -598,7 +598,7 @@ print(f"Observations: {df_target.n_observations()}")
 #
 # The likelihood does not apply the reference period yet.
 # It compares model outputs with the observations as given,
-# so the model factory must return anomalies over the same baseline.
+# so the model function must return anomalies over the same baseline.
 
 # %%
 anomaly_target = Target()

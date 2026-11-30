@@ -27,7 +27,7 @@ This page collects the parts that belong to neither carbon module.
   with the land and ocean components.
 
 `OceanCarbon` integrates atmospheric CO2 over its monthly substeps, as MAGICC7 does.
-With `ocean_end_of_year`, which `from_magicc7` sets,
+With `ocean_end_of_year`, which the translation sets,
 `CO2Budget` takes next year's concentration from that integration.
 Without it, the annual mass balance below gives the same value up to rounding.
 

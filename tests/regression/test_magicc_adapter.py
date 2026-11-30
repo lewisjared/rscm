@@ -1,4 +1,4 @@
-"""The MAGICC7 adapter against translating each run with `from_magicc7`."""
+"""The MAGICC7 adapter: patched members against translating each one's own spec."""
 
 from __future__ import annotations
 
@@ -11,9 +11,10 @@ import pytest
 
 import rscm
 from rscm.core import ParameterKind, PrescribedLayout
-from rscm.magicc import concentration_driven, emissions_driven, full, magicc7
+from rscm.interop import _grid_of
+from rscm.magicc import full, magicc7
 from rscm.names import Convention
-from rscm.spec import Adapter, _changed, _flatten
+from rscm.spec import Adapter, _changed, _flatten, collection
 from rscm.validation import InputValidationError
 
 from . import full_run
@@ -23,7 +24,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
     from rscm.core import Model, ParameterSpace, Scenario, Template
-    from rscm.spec import ModelSetup, ModelSpec
+    from rscm.spec import ModelSpec
 
 ADAPTER: Adapter = magicc7
 
@@ -31,19 +32,14 @@ ADAPTER: Adapter = magicc7
 structure = full_run.magicc7_structure
 
 
-def translated(run: full_run.FullRun, **kwargs: Any) -> ModelSetup:
-    """The setup `from_magicc7` gives the run."""
-    driven = kwargs.get("concentration_driven", False)
-    setup_model = (
-        concentration_driven.setup_model if driven else emissions_driven.setup_model
-    )
-    config, inputs = full.from_magicc7(
-        run.time_axis,
+def translated(run: full_run.FullRun, **kwargs: Any) -> Model:
+    """The run translated into its own spec, unpatched, and run."""
+    return rscm.run_one(
+        ADAPTER,
+        structure(run, **kwargs),
         full_run.magicc7_emissions(run),
-        convention=Convention.MAGICC7,
-        **{"parameters": run.parameters, **kwargs},
+        run.time_axis,
     )
-    return setup_model(config, inputs, run.time_axis)
 
 
 def adapted(
@@ -51,11 +47,10 @@ def adapted(
 ) -> Model:
     """The run through the adapter, compiled once and instantiated with ``values``."""
     spec = ADAPTER.spec(structure(run, **extra))
-    prescribed = ADAPTER.inputs(spec, full_run.magicc7_emissions(run))
-    collection = spec.bind(prescribed, run.time_axis).collection()
-    template = spec.compile(run.time_axis, PrescribedLayout.of(collection))
+    data = collection(ADAPTER.inputs(spec, full_run.magicc7_emissions(run)))
+    template = spec.compile(run.time_axis, PrescribedLayout.of(data))
     patch = ADAPTER.parameters(spec).patch(template, values or {})
-    model = template.instantiate(template.prepare(collection), patch)
+    model = template.instantiate(template.prepare(data), patch)
     model.run()
     return model
 
@@ -79,43 +74,28 @@ def assert_same_spec(a: ModelSpec, b: ModelSpec) -> None:
     assert schema(a) == schema(b)
 
 
-LOADS = {
-    "emissions": (full_run.load, {}),
-    "concentrations": (full_run.load_concentrations, {"concentration_driven": True}),
-}
-
-
-@pytest.mark.parametrize("kind", LOADS)
-def test_spec_and_inputs_match_from_magicc7(kind):
-    load, kwargs = LOADS[kind]
-    run = load()
-    expected = translated(run, **kwargs)
-    assert_same_timeseries(adapted(run, **kwargs), expected.run())
-
-
 @pytest.mark.parametrize(
-    "load",
+    ("load", "extra"),
     [
-        pytest.param(full_run.load_default, id="default"),
-        pytest.param(lambda: full_run.load_ar6(126), id="ar6"),
-        pytest.param(full_run.load_nitrogen, id="nitrogen"),
-        pytest.param(full_run.load_sealevel, id="sealevel"),
-        pytest.param(full_run.load_permafrost, id="permafrost"),
+        pytest.param(full_run.load_default, {}, id="default"),
+        pytest.param(lambda: full_run.load_ar6(126), {}, id="ar6"),
+        pytest.param(full_run.load_nitrogen, {}, id="nitrogen"),
+        pytest.param(full_run.load_sealevel, {}, id="sealevel"),
+        pytest.param(full_run.load_permafrost, {}, id="permafrost"),
+        pytest.param(
+            full_run.load_concentrations,
+            {"concentration_driven": True},
+            id="concentrations",
+        ),
     ],
 )
-def test_spec_matches_the_setup_from_data(load):
-    """The spec built without data has the schema `setup` builds from the inputs."""
+def test_input_layout_matches_the_inputs(load, extra):
+    """The layout the spec is built from is that of the inputs it is given."""
     run = load()
-    assert_same_spec(magicc7.spec(structure(run)), translated(run).spec)
-
-
-def test_spec_and_inputs_match_concentration_driven_setup():
-    run = full_run.load_concentrations()
-    spec = magicc7.spec(structure(run, concentration_driven=True))
-    expected = translated(run, concentration_driven=True)
-    assert_same_spec(spec, expected.spec)
+    spec = magicc7.spec(structure(run, **extra))
     prescribed = magicc7.inputs(spec, full_run.magicc7_emissions(run))
-    assert list(prescribed) == list(expected.prescribed)
+    layout = {name: (s.unit, _grid_of(s)) for name, s in prescribed.items()}
+    assert full.input_layout(spec.translation) == layout
 
 
 def test_climate_sensitivity_patch_matches_translation():
@@ -124,7 +104,7 @@ def test_climate_sensitivity_patch_matches_translation():
     expected = translated(
         run, parameters={**run.parameters, "core_climatesensitivity": 4.5}
     )
-    assert_same_timeseries(model, expected.run())
+    assert_same_timeseries(model, expected)
 
 
 def test_parameters():
@@ -151,9 +131,8 @@ def test_parameters():
 def test_parameters_reject_a_structure_parameter_in_a_patch():
     run = full_run.load()
     spec = magicc7.spec(structure(run))
-    prescribed = magicc7.inputs(spec, full_run.magicc7_emissions(run))
-    collection = spec.bind(prescribed, run.time_axis).collection()
-    template = spec.compile(run.time_axis, PrescribedLayout.of(collection))
+    data = collection(magicc7.inputs(spec, full_run.magicc7_emissions(run)))
+    template = spec.compile(run.time_axis, PrescribedLayout.of(data))
     with pytest.raises(ValueError, match="co2_switchfromconc2emis_year"):
         magicc7.parameters(spec).patch(
             template, {"co2_switchfromconc2emis_year": 2000.0}
@@ -238,10 +217,9 @@ def compiled(
     run: full_run.FullRun, **extra: Any
 ) -> tuple[magicc7.MAGICC7Spec, Template, Scenario]:
     spec = magicc7.spec(structure(run, **extra))
-    prescribed = magicc7.inputs(spec, full_run.magicc7_emissions(run))
-    collection = spec.bind(prescribed, run.time_axis).collection()
-    template = spec.compile(run.time_axis, PrescribedLayout.of(collection))
-    return spec, template, template.prepare(collection)
+    data = collection(magicc7.inputs(spec, full_run.magicc7_emissions(run)))
+    template = spec.compile(run.time_axis, PrescribedLayout.of(data))
+    return spec, template, template.prepare(data)
 
 
 def with_values(
@@ -403,7 +381,7 @@ def test_ar6_patches_match_translation(load, group):
     model = template.instantiate(scenario, patch)
     model.run()
     expected = translated(run, parameters=with_values(run.parameters, values))
-    assert_same_timeseries(model, expected.run())
+    assert_same_timeseries(model, expected)
 
 
 @pytest.fixture(scope="module")
@@ -427,7 +405,7 @@ def test_ar6_patches_reject_a_differing_ocean_carbon_model(ar6_compiled):
         magicc7.patches(spec, template, table)
 
 
-def test_ar6_patches_check_values_as_from_magicc7(ar6_compiled):
+def test_ar6_patches_check_values_as_the_translation_does(ar6_compiled):
     spec, template, _ = ar6_compiled
     table = full_run.ar6_table((0, 126, 444))
     table["core_climatesensitivity"][2] = -1.0

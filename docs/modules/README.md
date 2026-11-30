@@ -62,7 +62,7 @@ See [MAGICC runs](../magicc_runs.md) for usage.
 - `rscm.magicc.concentration_driven` has the same components,
   with every concentration prescribed for the whole run.
 
-`rscm.magicc.full.from_magicc7` translates MAGICC7's configuration into theirs.
+`rscm.magicc.full.translate_configuration` translates MAGICC7's configuration into theirs.
 `pf_apply` adds `Permafrost`, `ncycle_apply` nitrogen limitation and `out_sealevel` `SeaLevelRise`.
 Like MAGICC7, it prescribes concentrations up to 2015
 and the emissions-driven model calculates them from emissions afterwards.
@@ -74,19 +74,19 @@ lists the cases and the measured differences.
 ### Known gaps
 
 Most come from the "Differences from MAGICC7" notes in each component's Rust documentation.
-`from_magicc7` rejects a configuration that switches on any of them,
+The translation rejects a configuration that switches on any of them,
 and `rscm.magicc.checks.UNSUPPORTED_PARAMETERS` lists each key with the values it rejects.
 See [validation and exit codes](../magicc_runs.md#validation-and-exit-codes).
 
 - **Initialisation**: CH4 and N2O natural emissions are fixed component parameters.
   `rscm.magicc.full.natural_emissions` calculates MAGICC7's budget-closing values,
-  and `from_magicc7` uses them.
+  and the translation takes them as `natural_emissions`.
 - **CH4 Chemistry**: no wetland or clathrate feedback.
 - **Ozone**: aviation NOx is not separated from other NOx.
 - **Climate**: no El Niño or AMV modes.
   The last year runs 12 substeps where MAGICC7 runs 11.
   See [time conventions](time_conventions.md).
-- **Terrestrial Carbon**: `from_magicc7` supports only `co2_plantboxresp_method` 2.
+- **Terrestrial Carbon**: the translation supports only `co2_plantboxresp_method` 2.
 - **Halocarbon Chemistry**: only MAGICC7's species, with their default lifetimes and atoms.
   F-gases and Montreal Protocol gases share the variable lifetime switches.
 - **Forcing**: no holding forcing constant after a year (`RF_*_CONSTANTAFTERYR`),

@@ -300,6 +300,23 @@ def copy_inputs() -> None:
             shutil.copyfileobj(src, dst)
 
 
+def _translate(time_axis, emissions, parameters) -> None:
+    """Translate the configuration and inputs of a run, reading ``parameters``."""
+    from rscm.magicc import full  # noqa: PLC0415
+    from rscm.names import Convention  # noqa: PLC0415
+
+    natural = full.natural_emissions(
+        time_axis.values(), emissions, parameters, convention=Convention.MAGICC7
+    )
+    _, translation = full.translate_configuration(
+        time_axis,
+        natural_emissions=natural,
+        parameters=parameters,
+        convention=Convention.MAGICC7,
+    )
+    full.translate_inputs(translation, emissions)
+
+
 class _Recorder(dict):
     """A configuration that records the keys read from it."""
 
@@ -316,7 +333,7 @@ def write_defaults() -> None:
     """Write the configuration values and 1750 concentrations the full chain reads."""
     from rscm.core import TimeAxis  # noqa: PLC0415
     from rscm.magicc import full  # noqa: PLC0415
-    from rscm.names import SECTORS, Convention, convert_variable_name  # noqa: PLC0415
+    from rscm.names import SECTORS, convert_variable_name  # noqa: PLC0415
 
     config = default_config()
     data = pd.read_csv(OUT / f"{CASES[0][0]}.csv.gz")
@@ -350,9 +367,7 @@ def write_defaults() -> None:
         recorder["ncycle_apply"] = ncycle_apply
         for flag in ("ndep_from_emis", "prognostic_nfix", "cn_initial_values"):
             recorder[f"ncycle_apply_{flag}"] = ncycle_apply
-        full.from_magicc7(
-            time_axis, emissions, parameters=recorder, convention=Convention.MAGICC7
-        )
+        _translate(time_axis, emissions, recorder)
     # Keys read only with fixed-factor aerosol scaling or per-hemisphere upwelling
     switched = {k: 2 for k in config if k.startswith("rf_") and k.endswith("_apply")}
     switched = {
@@ -364,12 +379,7 @@ def write_defaults() -> None:
     switched_recorder = _Recorder(
         {**config, **switched, "core_upwell_thresh_oneglobal": 0, "out_sealevel": 1}
     )
-    full.from_magicc7(
-        time_axis,
-        emissions,
-        parameters=switched_recorder,
-        convention=Convention.MAGICC7,
-    )
+    _translate(time_axis, emissions, switched_recorder)
     used = recorder.used | switched_recorder.used
     parameters = {key: config[key] for key in sorted(used)}
     with open(PACKAGE_DATA / "defaults.json", "w") as f:

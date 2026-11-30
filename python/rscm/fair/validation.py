@@ -4,7 +4,7 @@ Checks on FaIR configurations and inputs before a run.
 [validate][rscm.fair.validation.validate] raises an
 [InputValidationError][rscm.validation.InputValidationError] naming every bad
 parameter, species and input, rather than letting them run into NaN.
-`setup_model`, `component_specs`, `from_fair`, `read_calibration` and `run_ensemble`
+The FaIR adapter, `component_specs`, `from_fair`, `read_calibration` and `run_ensemble`
 call these checks.
 Each issue's location is a configuration key such as `climate.ocean_heat_capacity`,
 a species parameter such as `HFC-23.forcing_reference_concentration`,

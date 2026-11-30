@@ -42,15 +42,14 @@ from rscm.magicc import model
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from rscm.core import GridType, TimeAxis
-    from rscm.magicc.model import Inputs, ModelConfig
-    from rscm.spec import ModelSetup, ModelSpec
+    from rscm.core import GridType
+    from rscm.magicc.model import ModelConfig
+    from rscm.spec import ModelSpec
 
 __all__ = [
     "COMPONENTS",
     "NAME",
     "OPTIONAL_COMPONENTS",
-    "setup_model",
     "spec",
 ]
 
@@ -75,30 +74,15 @@ NAME = "MAGICC emissions-driven"
 """Components the model includes when the configuration gives their parameters."""
 
 
-def setup_model(config: ModelConfig, inputs: Inputs, time_axis: TimeAxis) -> ModelSetup:
-    """Return the setup of an emissions-driven model, ready to inspect and build.
-
-    ``time_axis`` has annual steps.
-    ``inputs`` holds the emissions in the units the components declare,
-    the prescribed forcing of each ForcingAggregation agent
-    and the concentrations prescribed before each switch year.
-    """
-    return model.setup(
-        config,
-        inputs,
-        time_axis,
-        required=COMPONENTS,
-        optional=OPTIONAL_COMPONENTS,
-        name=NAME,
-    )
-
-
 def spec(
     config: ModelConfig, prescribed: Mapping[str, tuple[str, GridType]]
 ) -> ModelSpec:
     """Return the spec of an emissions-driven model, before it has inputs.
 
-    ``prescribed`` gives the unit and grid of each input, as `setup_model` reads them.
+    ``prescribed`` gives the unit and grid of each input.
+    The inputs hold the emissions in the units the components declare,
+    the prescribed forcing of each ForcingAggregation agent
+    and the concentrations prescribed before each switch year.
     """
     return model.spec(
         config,

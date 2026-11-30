@@ -9,7 +9,7 @@ Scripts can exit with the error's `exit_code`:
 
 ```python
 try:
-    model = setup_model(config, inputs, time_axis)
+    model = rscm.run_one(adapter, structure, scenario, time_axis)
 except InputValidationError as error:
     print(error, file=sys.stderr)
     sys.exit(error.exit_code)

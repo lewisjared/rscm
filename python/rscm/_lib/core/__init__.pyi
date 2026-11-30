@@ -1,4 +1,4 @@
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Literal, Protocol, Self, TypeVar, final
 
@@ -1403,7 +1403,7 @@ class ThreadPool:
     """
     A thread pool for building and running models, built once and reused across calls.
 
-    Pass it as ``pool`` to [build_models][], [run_models][] and [run_builders][]
+    Pass it as ``pool`` to [build_models][], [run_models][] and [run_ensemble][]
     to avoid starting new threads on every call.
     """
 
@@ -1479,40 +1479,6 @@ def run_models(
         Rebuild the failed ones before retrying.
     ValueError
         If both ``n_threads`` and ``pool`` are given.
-    """
-
-def run_builders(
-    builders: Iterable[ModelBuilder],
-    *,
-    n_threads: int | None = None,
-    pool: ThreadPool | None = None,
-) -> list[Model]:
-    """
-    Build and run every builder in parallel and return the models in input order.
-
-    Each builder starts building and running as soon as the iterable yields it,
-    so a generator that makes builders overlaps with the runs of earlier ones.
-    The results are the same as [build_models][] followed by [run_models][].
-    An error raised by the iterable stops it,
-    and is raised once the builders it already yielded have run.
-
-    Parameters
-    ----------
-    builders
-        Builders to build and run. Each is left unchanged and can be built again.
-    n_threads
-        Number of threads, or None for one per core.
-    pool
-        Pool to run on instead of ``n_threads``.
-
-    Raises
-    ------
-    ValueError
-        If a builder fails, naming the first that did,
-        or if both ``n_threads`` and ``pool`` are given.
-    RuntimeError
-        If a run fails, naming the first that did.
-        The other models still run to completion.
     """
 
 def run_ensemble(

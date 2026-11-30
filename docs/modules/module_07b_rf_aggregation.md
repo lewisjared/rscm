@@ -118,7 +118,7 @@ Before the climate model reports them it uses the configured ECS and $Q_{2\times
 
 ### Agent inventory
 
-The agents of MAGICC7's default total, with their RSCM input in `from_magicc7`.
+The agents of MAGICC7's default total, with their RSCM input in the translation.
 "Global" agents are spread with their pattern, and "box" agents enter as four-box values.
 Internal efficacies are the defaults in `python/rscm/magicc/data/magicc7/defaults.json`, rounded.
 `SRF_FACTOR_*` sets each agent's surface forcing, which RSCM does not calculate.

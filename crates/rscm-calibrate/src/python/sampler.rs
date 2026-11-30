@@ -248,7 +248,7 @@ fn into_py_chain(
 /// ----------
 /// parameters : ParameterSet
 ///     Parameter set defining prior distributions for all model parameters
-/// runner : ModelRunner
+/// runner : FunctionRunner | Runner
 ///     Model runner for evaluating parameter sets in parallel
 /// likelihood : GaussianLikelihood
 ///     Likelihood function for computing log probability of observations
@@ -268,7 +268,7 @@ fn into_py_chain(
 /// ```python
 /// from rscm.calibrate import (
 ///     ParameterSet, Uniform, Normal, Target,
-///     ModelRunner, GaussianLikelihood, EnsembleSampler, WalkerInit
+///     FunctionRunner, GaussianLikelihood, EnsembleSampler, WalkerInit
 /// )
 ///
 /// # Define prior distributions
@@ -281,11 +281,10 @@ fn into_py_chain(
 /// target.add_observation("Surface Air Temperature Change", 2020.0, 1.2, 0.1)
 /// target.add_observation("Surface Air Temperature Change", 2021.0, 1.3, 0.1)
 ///
-/// # Create model runner (user-defined callable)
-/// def model_factory(parameters):
-///     # Build and run model with parameters
-///     return model  # Returns model instance
-/// runner = ModelRunner(model_factory, ["sensitivity", "offset"], ["Surface Air Temperature Change"])
+/// # Wrap a function that runs the model and returns {variable: {time: value}}
+/// def run_model(parameters):
+///     return {"Surface Air Temperature Change": {2020.0: 1.2, 2021.0: 1.3}}
+/// runner = FunctionRunner(run_model, ["sensitivity", "offset"], ["Surface Air Temperature Change"])
 ///
 /// # Create sampler
 /// likelihood = GaussianLikelihood()
@@ -632,7 +631,7 @@ impl PyEnsembleSampler {
     /// ----------
     /// parameters : ParameterSet
     ///     Parameter set defining prior distributions
-    /// runner : ModelRunner
+    /// runner : FunctionRunner | Runner
     ///     Model runner for evaluating parameter sets
     /// likelihood : GaussianLikelihood
     ///     Likelihood function for computing log probability

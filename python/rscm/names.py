@@ -266,8 +266,8 @@ def emissions_conversion_factor(
     if source == target:
         return 1.0
     if variable.split("|")[1] == "NH3":
-        from_magicc7 = Convention(from_convention) == Convention.MAGICC7
-        return NH3_PER_N if from_magicc7 else 1.0 / NH3_PER_N
+        from_native = Convention(from_convention) == Convention.MAGICC7
+        return NH3_PER_N if from_native else 1.0 / NH3_PER_N
     return Unit(source).conversion_factor(Unit(target))
 
 

@@ -21,7 +21,7 @@ The work is split between the model framework and the MAGICC7 runner:
   see [Key Concepts](../key_concepts.md#modelbuilder-pattern).
   `Timeseries` and `TimeseriesCollection` replace the `DATASTORE`,
   and the `FourBox` grid replaces `DATBOX`, see [Spatial Grids](../grids.md#fourbox-magicc-standard).
-- **MAGICC7 initialisation**: `rscm.magicc.full.from_magicc7` (`python/rscm/magicc/full.py`).
+- **MAGICC7 initialisation**: `rscm.magicc.full.translate_configuration` (`python/rscm/magicc/full.py`).
   `default_parameters` returns MAGICC7 v7.5.3's defaults,
   packaged in `python/rscm/magicc/data/magicc7/defaults.json`.
   `load_inputs` reads the packaged input files, `prescribed_concentrations` the concentration files
@@ -180,12 +180,12 @@ The defaults of each module's own parameters are on its page.
 - **No global state**: RSCM components receive their parameters and inputs explicitly,
   so there is nothing to allocate or free between runs.
 - **Configuration**: RSCM reads no namelists.
-  `from_magicc7` takes a mapping that overrides `default_parameters`, with lowercase MAGICC7 names.
-- **Scenario files**: `from_magicc7` takes emissions as arrays with one value per year,
+  `full.translate_configuration` takes a mapping that overrides `default_parameters`, with lowercase MAGICC7 names.
+- **Scenario files**: `full.translate_inputs` takes emissions as arrays with one value per year,
   instead of reading and merging `.SCEN7` files.
 - **Natural emissions**: MAGICC7 adds them to `DAT_CH4N_EMIS` and `DAT_N2ON_EMIS`.
   RSCM passes them to `CH4Chemistry` and `N2OChemistry` as constant parameters.
-  `natural_emissions` calculates MAGICC7's budget-closing values, and `from_magicc7` passes them in.
+  `natural_emissions` calculates MAGICC7's budget-closing values, and `translate_configuration` takes them as an argument.
 
 ## References
 
