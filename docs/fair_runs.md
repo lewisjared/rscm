@@ -127,6 +127,34 @@ setups = (setup_model(c, inputs, time_axis) for c in configs.values())
 models = run_all(setups)
 ```
 
+### Posterior members from one template
+
+`rscm.fair.adapter` compiles one configuration and makes each posterior member from a patch,
+so members share one template and one prepared scenario:
+
+```python
+import pandas as pd
+
+from rscm.core import PrescribedLayout
+from rscm.fair import adapter
+
+spec = adapter.spec(
+    {"config": config, "time_axis": time_axis, "scale_prescribed_forcing": True}
+)
+collection = spec.bind(adapter.inputs(spec, inputs), time_axis).collection()
+template = spec.compile(time_axis, PrescribedLayout.of(collection))
+scenario = template.prepare(collection)
+table = pd.read_csv("calibrated_constrained_parameters.csv", index_col=0)
+models = [template.instantiate(scenario, p) for p in adapter.patches(spec, template, table)]
+```
+
+`adapter.parameters` names each calibration column as fair-calibrate's CSV does,
+such as `ocean_heat_capacity[0]` or `aci_shape[Sulfur]`.
+Each sets every field and initial value the configuration copies it into.
+A member runs bitwise like `setup_model` on its own configuration.
+A zero `erfari_radiative_efficiency` or `aci_shape` leaves its species out of the forcing,
+so `patches` raises if a member's is zero where the spec's is not, or the other way round.
+
 ## Converting from FaIR
 
 `from_fair` takes a configured `fair.FAIR` and returns the configuration, inputs and time axis

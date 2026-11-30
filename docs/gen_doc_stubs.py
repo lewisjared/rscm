@@ -42,6 +42,7 @@ DIRECTIVE_OPTIONS: dict[str, dict[str, Any]] = {
             "!^(from_magicc7|with_lags|concentration_driven|emissions_driven|magicc7)$",
         ]
     },
+    "rscm.fair": {"filters": ["!^_[^_]", "!^adapter$"]},
     "rscm.magicc.full": {
         "group_by_category": False,
         "members": [
