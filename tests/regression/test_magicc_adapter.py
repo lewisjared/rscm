@@ -476,3 +476,24 @@ def test_ar6_patches_without_targets_are_empty(ar6_compiled):
     table = {key: full_run.ar6_table((0, 126))[key] for key in ("pf_apply", "endyear")}
     patches = magicc7.patches(spec, template, table)
     assert [patch.is_empty() for patch in patches] == [True, True]
+
+
+def test_ar6_patches_check_types_before_converting(ar6_compiled):
+    spec, template, _ = ar6_compiled
+    table = full_run.ar6_table((0, 126))
+    table["core_climatesensitivity"][1] = "three"
+    with pytest.raises(InputValidationError, match="member 1 core_climatesensitivity"):
+        magicc7.patches(spec, template, table)
+
+
+def test_ar6_space_splits_an_array_pattern():
+    run = full_run.load_ar6(0)
+    pattern = run.parameters["rf_regions_no3"]
+    parameters = {**run.parameters, "rf_regions_no3": np.array(pattern)}
+    space = magicc7.parameters(
+        magicc7.spec(structure(replace(run, parameters=parameters)))
+    )
+    for i, value in enumerate(pattern):
+        parameter = space.get(f"rf_regions_no3[{i}]")
+        assert parameter is not None
+        assert parameter.default == value

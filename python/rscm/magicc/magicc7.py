@@ -344,7 +344,7 @@ def parameters(spec: ModelSpec) -> ParameterSpace:
             continue
         elements = (
             {f"{key}[{i}]": v for i, v in enumerate(value)}
-            if isinstance(value, list | tuple)
+            if isinstance(value, list | tuple | np.ndarray)
             else {key: value}
         )
         out += [
@@ -383,15 +383,14 @@ def patches(
     translation = _translation(spec)
     columns = _columns(table)
     n = _members(columns)
-    values: dict[str, NDArray[np.float64]] = {}
-    for key, column in columns.items():
-        if key in _TEXT_KEYS:
-            continue
-        values |= _split(space, key, column, n)
+    names = {key: _names(space, key) for key in columns if key not in _TEXT_KEYS}
     if not n:
         return []
-    _check_structure(space, translation, columns)
     _check_members(translation, columns, n)
+    _check_structure(space, translation, columns)
+    values: dict[str, NDArray[np.float64]] = {}
+    for key, split in names.items():
+        values |= _split(key, columns[key], split)
     used = {
         name: column
         for name, column in values.items()
@@ -422,22 +421,25 @@ def _members(columns: Mapping[str, list[Any]]) -> int:
     return lengths.pop() if lengths else 0
 
 
-def _split(
-    space: ParameterSpace, key: str, column: list[Any], n: int
-) -> dict[str, NDArray[np.float64]]:
-    """Return the column of each parameter a MAGICC7 key's column gives."""
+def _names(space: ParameterSpace, key: str) -> list[str]:
+    """Return the parameters a MAGICC7 key gives, one per element of a list key."""
     if key in space:
-        return {key: np.asarray(column, dtype=np.float64)}
+        return [key]
     names = [name for name in space.names() if name.startswith(f"{key}[")]
-    if not names and key in AR6_KEYS:
-        return {}
-    if not names:
+    if not names and key not in AR6_KEYS:
         msg = f"{key!r} is not a parameter of the spec"
         raise ValueError(msg)
-    if not n:
-        return {name: np.empty(0) for name in names}
-    array = np.asarray(column, dtype=np.float64).reshape(n, -1)
-    if array.shape != (n, len(names)):
+    return names
+
+
+def _split(
+    key: str, column: list[Any], names: list[str]
+) -> dict[str, NDArray[np.float64]]:
+    """Return the column of each parameter in ``names`` from a MAGICC7 key's column."""
+    if names == [key]:
+        return {key: np.asarray(column, dtype=np.float64)}
+    array = np.asarray(column, dtype=np.float64).reshape(len(column), -1)
+    if names and array.shape[1] != len(names):
         msg = f"{key!r} needs {len(names)} values per member"
         raise ValueError(msg)
     return {name: array[:, i] for i, name in enumerate(names)}
