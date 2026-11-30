@@ -7,9 +7,9 @@ use crate::likelihood::{ModelOutput, VariableOutput};
 use crate::model_runner::ModelRunner;
 use crate::template_runner::TemplateRunner;
 use crate::{Error, Result};
-use pyo3::exceptions::{PyException, PyValueError};
+use pyo3::exceptions::{PyException, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyTuple};
 use rscm_core::errors::RSCMError;
 use rscm_core::python::parameter_space::PyParameterSpace;
 use rscm_core::python::pool::resolve_pool;
@@ -340,19 +340,48 @@ pub struct PyRunner(Arc<TemplateRunner>);
 
 #[pymethods]
 impl PyRunner {
+    /// Take `(template, scenario, space)`, or `(adapter, structure, inputs, time_axis)`
+    /// staged as `rscm.run_one` stages them.
     #[new]
-    #[pyo3(signature = (template, scenario, space, *, parameters, outputs, n_threads = None))]
+    #[pyo3(signature = (*args, parameters, outputs, n_threads = None))]
     fn new(
         py: Python<'_>,
-        template: PyRef<'_, PyTemplate>,
-        scenario: PyRef<'_, PyScenario>,
-        space: PyRef<'_, PyParameterSpace>,
+        args: &Bound<'_, PyTuple>,
         parameters: Vec<String>,
         outputs: Vec<String>,
         n_threads: Option<usize>,
     ) -> PyResult<Self> {
+        let staged = match args.len() {
+            3 => args.clone(),
+            4 => {
+                let staged = py
+                    .import("rscm.runners")?
+                    .getattr("_compile_one")?
+                    .call1(args)?;
+                PyTuple::new(py, staged.cast::<PyTuple>()?.iter().skip(1))?
+            }
+            n => {
+                return Err(PyTypeError::new_err(format!(
+                    "Runner takes 3 or 4 positional arguments, not {n}"
+                )))
+            }
+        };
+        let template = staged
+            .get_item(0)?
+            .extract::<PyRef<'_, PyTemplate>>()?
+            .0
+            .clone();
+        let scenario = staged
+            .get_item(1)?
+            .extract::<PyRef<'_, PyScenario>>()?
+            .0
+            .clone();
+        let space = staged
+            .get_item(2)?
+            .extract::<PyRef<'_, PyParameterSpace>>()?
+            .0
+            .clone();
         let pool = resolve_pool(n_threads, None)?;
-        let (template, scenario, space) = (template.0.clone(), scenario.0.clone(), space.0.clone());
         // Released because checking the outputs starts pool workers, which take the GIL.
         py.detach(|| TemplateRunner::new(template, scenario, space, parameters, outputs, pool))
             .map(|runner| Self(Arc::new(runner)))

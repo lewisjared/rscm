@@ -31,6 +31,7 @@ from rscm.core import (
     Timeseries,
     TimeseriesCollection,
 )
+from rscm.spec import ComponentSpec, ModelSpec
 from rscm.two_layer import TwoLayerBuilder
 
 AXIS = TimeAxis.from_values(np.arange(1850.0, 1950.0, 5.0))
@@ -74,8 +75,7 @@ def scenario(template):
     return template.prepare(forcing())
 
 
-@pytest.fixture(scope="module")
-def space():
+def make_space():
     return ParameterSpace(
         [
             Parameter(
@@ -95,6 +95,30 @@ def space():
             )
         ]
     )
+
+
+@pytest.fixture(scope="module")
+def space():
+    return make_space()
+
+
+class TwoLayer:
+    """The template's model as an adapter."""
+
+    @staticmethod
+    def spec(structure):
+        return ModelSpec(
+            components={"Climate": ComponentSpec(TwoLayerBuilder, TWO_LAYER)},
+            initial_values={TEMPERATURE: 0.0, DEEP: 0.0},
+        )
+
+    @staticmethod
+    def inputs(spec, scenario):
+        return {FORCING: scenario.get_timeseries_by_name(FORCING)}
+
+    @staticmethod
+    def parameters(spec):
+        return make_space()
 
 
 def factory_runner(template, scenario):
@@ -151,6 +175,19 @@ def test_chain_matches_the_factory_runner(template, scenario, space):
     expected = sample(factory_runner(template, scenario))
     assert np.isfinite(expected[1]).all()
     assert_same_chain(sample(runner(template, scenario, space, n_threads=2)), expected)
+
+
+def test_an_adapter_gives_the_template_chain(template, scenario, space):
+    expected = sample(runner(template, scenario, space))
+    adapted = Runner(
+        TwoLayer, {}, forcing(), AXIS, parameters=NAMES, outputs=[TEMPERATURE]
+    )
+    assert_same_chain(sample(adapted), expected)
+
+
+def test_a_wrong_number_of_arguments_raises(template, scenario):
+    with pytest.raises(TypeError, match="3 or 4 positional arguments, not 2"):
+        Runner(template, scenario, parameters=NAMES, outputs=[TEMPERATURE])
 
 
 def test_thread_count_does_not_change_the_chain(template, scenario, space):

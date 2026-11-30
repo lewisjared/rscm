@@ -4,14 +4,15 @@ Type stubs for rscm._lib.calibrate module.
 This module provides calibration and parameter estimation functionality.
 """
 
-from collections.abc import Callable, Sequence
-from typing import Self, final
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any, Self, final, overload
 
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from rscm._lib.core import ParameterSpace, Scenario, Template
+from rscm._lib.core import ParameterSpace, Scenario, Template, TimeAxis
+from rscm.spec import Adapter
 
 # Type aliases
 Arr = NDArray[np.float64]
@@ -601,6 +602,10 @@ class Runner:
     so a proposal costs a patch and a run, with no model rebuilt.
     Each output is taken as its global mean for a grid variable, skipping NaN values.
 
+    It takes a template, a scenario it prepared and a parameter space,
+    or an adapter, a structure, one scenario's inputs and a time axis,
+    which it stages as [rscm.run_one][rscm.runners.run_one] does.
+
     Parameters
     ----------
     template
@@ -609,6 +614,14 @@ class Runner:
         Prescribed data prepared by `template`.
     space
         The parameters members can vary.
+    adapter
+        The adapter whose spec, inputs and parameters to stage.
+    structure
+        What `adapter.spec` takes.
+    inputs
+        What `adapter.inputs` takes for one scenario.
+    time_axis
+        The time axis to compile and prepare on.
     parameters
         Names in `space` of the Value parameters to vary, in parameter vector order.
     outputs
@@ -623,11 +636,26 @@ class Runner:
         an output the template does not store, or a scenario another template prepared.
     """
 
+    @overload
     def __init__(
         self,
         template: Template,
         scenario: Scenario,
         space: ParameterSpace,
+        /,
+        *,
+        parameters: Sequence[str],
+        outputs: Sequence[str],
+        n_threads: int | None = None,
+    ) -> None: ...
+    @overload
+    def __init__(
+        self,
+        adapter: Adapter,
+        structure: Mapping[str, Any],
+        inputs: Any,
+        time_axis: TimeAxis,
+        /,
         *,
         parameters: Sequence[str],
         outputs: Sequence[str],
