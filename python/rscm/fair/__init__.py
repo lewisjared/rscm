@@ -15,6 +15,7 @@ and fair-calibrate's posterior CSV.
 [run_ensemble][rscm.fair.ensemble.run_ensemble] runs many and collects the results
 in FaIR's layout.
 [from_fair][rscm.fair.convert.from_fair] converts a configured `fair.FAIR`.
+[rscm.fair.adapter][] compiles one configuration and patches in each posterior member.
 Variables use RSCM names (see [rscm.fair.naming][]) and FaIR's units.
 """
 
@@ -28,6 +29,7 @@ from rscm._lib.fair import (
     GHGForcingBuilder,
     LinearForcingBuilder,
 )
+from rscm.fair import adapter
 from rscm.fair.config import (
     FairConfig,
     component_specs,
@@ -52,6 +54,7 @@ __all__ = [
     "GHGForcingBuilder",
     "GasCycleBuilder",
     "LinearForcingBuilder",
+    "adapter",
     "component_specs",
     "components",
     "from_fair",

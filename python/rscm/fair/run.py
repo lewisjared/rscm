@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from numpy.typing import ArrayLike, NDArray
 
     from rscm.core import TimeAxis
+    from rscm.spec import Prescribed
 
 
 def _on_timebounds(
@@ -93,12 +94,13 @@ def _setup_model(
     scale_prescribed_forcing: bool,
 ) -> ModelSetup:
     """`setup_model` for a configuration and inputs that are already validated."""
-    n_timebounds = len(time_axis)
-    prescribed = {
-        name: (_on_timebounds(name, values, n_timebounds), unit)
-        for name, (values, unit) in inputs.items()
-    }
-    spec = ModelSpec(
+    spec = model_spec(config, scale_prescribed_forcing=scale_prescribed_forcing)
+    return spec.bind(prescribe(inputs, time_axis), time_axis)
+
+
+def model_spec(config: FairConfig, *, scale_prescribed_forcing: bool) -> ModelSpec:
+    """Return the spec of a validated configuration, see `setup_model`."""
+    return ModelSpec(
         components=_component_specs(
             config,
             energy_balance=True,
@@ -108,7 +110,18 @@ def _setup_model(
         initial_values=initial_values(config),
         name="FaIR",
     )
+
+
+def prescribe(
+    inputs: Mapping[str, tuple[ArrayLike, str]], time_axis: TimeAxis
+) -> dict[str, Prescribed]:
+    """Return validated inputs as series on the timebounds, see `setup_model`."""
+    n_timebounds = len(time_axis)
+    prescribed = {
+        name: (_on_timebounds(name, values, n_timebounds), unit)
+        for name, (values, unit) in inputs.items()
+    }
     series = from_inputs(
         prescribed, time_axis, interpolation_strategy=InterpolationStrategy.Previous
     )
-    return spec.bind({name: series[name] for name in series}, time_axis)
+    return {name: series[name] for name in series}
