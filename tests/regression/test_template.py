@@ -7,20 +7,20 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 
-from rscm.core import Patch, PrescribedLayout
-from rscm.magicc import emissions_driven, full
+from rscm.core import PrescribedLayout
+from rscm.magicc import emissions_driven, full, magicc7
 from rscm.names import (
     EFFICACY_ADJUSTED_ERF,
     HEAT_UPTAKE,
     NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3,
     Convention,
 )
-from rscm.spec import ComponentSpec, _changed, _flatten
+from rscm.spec import _changed
 
 from . import full_run
 
 if TYPE_CHECKING:
-    from rscm.core import GridType, Model, TimeAxis
+    from rscm.core import GridType, Model, Scenario, Template, TimeAxis
     from rscm.magicc.model import Inputs, ModelConfig
     from rscm.spec import ModelSetup, ModelSpec
 
@@ -42,32 +42,6 @@ def member_config(member: int) -> tuple[ModelConfig, Inputs, TimeAxis]:
 def setup(member: int) -> ModelSetup:
     """The setup of an AR6 member, as `full_run.ar6_model` builds it."""
     return emissions_driven.setup_model(*member_config(member))
-
-
-def differs(a: ComponentSpec, b: ComponentSpec) -> bool:
-    pa, pb = _flatten(dict(a.parameters), ""), _flatten(dict(b.parameters), "")
-    return any(_changed(pa.get(k), pb.get(k)) for k in pa.keys() | pb.keys())
-
-
-def patch(a: ModelSpec, member: ModelSetup) -> Patch:
-    """What ``member`` changes from ``a``."""
-    b = member.spec
-    components = {
-        label: spec.build()
-        for label, spec in b.components.items()
-        if differs(a.components[label], spec)
-    }
-    initial_values = {
-        name: value
-        for name, value in b.initial_values.items()
-        if _changed(a.initial_values[name], value)
-    }
-    initial_grid_values = {
-        name: list(values)
-        for name, values in b.initial_grid_values.items()
-        if _changed(np.asarray(a.initial_grid_values[name]), np.asarray(values))
-    }
-    return Patch(components, initial_values, initial_grid_values)
 
 
 def assert_same_timeseries(model: Model, expected: Model) -> None:
@@ -112,34 +86,56 @@ def test_members_share_a_structure(setups):
         )
 
 
-def test_members_match_built_models(setups):
-    first = setups[0]
-    layout = PrescribedLayout.of(first.collection())
-    template = first.spec.compile(first.time_axis, layout)
-    for member in setups:
-        scenario = template.prepare(member.collection())
-        model = template.instantiate(scenario, patch(first.spec, member))
+@pytest.fixture(scope="module")
+def template() -> tuple[ModelSpec, Template, Scenario]:
+    """A template compiled once from the first member's spec, and ssp245 prepared."""
+    run = full_run.load_ar6(MEMBERS[0])
+    emissions = full_run.magicc7_emissions(run)
+    structure = {
+        "time_axis": run.time_axis,
+        "parameters": run.parameters,
+        "convention": Convention.MAGICC7,
+    }
+    structure["natural_emissions"] = magicc7.natural_emissions(structure, emissions)
+    spec = magicc7.spec(structure)
+    collection = spec.bind(magicc7.inputs(spec, emissions), run.time_axis).collection()
+    compiled = spec.compile(run.time_axis, PrescribedLayout.of(collection))
+    return spec, compiled, compiled.prepare(collection)
+
+
+def members(
+    template: tuple[ModelSpec, Template, Scenario], ids: tuple[int, ...]
+) -> list[Model]:
+    """The members patched from a table of their configurations, and run."""
+    spec, compiled, scenario = template
+    out = []
+    for patch in magicc7.patches(spec, compiled, full_run.ar6_table(ids)):
+        model = compiled.instantiate(scenario, patch)
         model.run()
-        assert_same_timeseries(model, member.run())
+        out.append(model)
+    return out
 
 
-def test_members_set_their_nitrate_pattern(setups):
-    """One template and scenario serve each member, which sets its own nitrate pattern.
+def test_members_match_built_models(template):
+    for member, model in zip(MEMBERS, members(template, MEMBERS), strict=True):
+        assert_same_timeseries(model, setup(member).run())
 
-    The patches carry only the members' parameters, as configured.
-    """
-    first = setups[0]
-    collection = first.collection()
-    template = first.spec.compile(first.time_axis, PrescribedLayout.of(collection))
-    scenario = template.prepare(collection)
-    patterns = set()
-    for member, expected in zip(MEMBERS, setups, strict=True):
-        config = member_config(member)[0]["components"]
-        for label, spec in expected.spec.components.items():
-            assert not differs(spec, ComponentSpec(spec.builder, config[label]))
-        model = template.instantiate(scenario, patch(first.spec, expected))
-        model.run()
-        assert_same_timeseries(model, expected.run())
-        pattern = model.timeseries()[NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3]
-        patterns.add(tuple(np.asarray(pattern.values())[0]))
+
+@pytest.mark.slow
+def test_every_fixture_member_matches_its_built_model(template):
+    ids = full_run.AR6_MEMBERS
+    for member, model in zip(ids, members(template, ids), strict=True):
+        assert_same_timeseries(model, setup(member).run())
+
+
+def test_members_set_their_nitrate_pattern(template):
+    """One template and scenario serve each member, with its own nitrate pattern."""
+    patterns = {
+        tuple(
+            np.asarray(
+                model.timeseries()[NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3].values()
+            )[0]
+        )
+        for model in members(template, MEMBERS)
+    }
     assert len(patterns) == len(MEMBERS)

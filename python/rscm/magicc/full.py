@@ -82,6 +82,7 @@ __all__ = [
     "SECTORAL_EMISSIONS",
     "THERMAL_EXPANSION_FILES",
     "Translation",
+    "check_parameters",
     "climate_parameters",
     "concentration_switch_years",
     "default_initial_concentrations",
@@ -1350,6 +1351,29 @@ def _check_types(
     return bad
 
 
+def check_parameters(
+    validator: Validator,
+    given: Mapping[str, Any],
+    parameters: Mapping[str, Any],
+    run: tuple[float, float],
+) -> None:
+    """Check the ``given`` MAGICC7 parameters as `from_magicc7` does.
+
+    ``parameters`` resolves every key, ``given`` among them.
+    ``run`` holds the first and last run years.
+    """
+    defaults = _defaults()
+    checks.check_parameters(
+        validator,
+        given,
+        defaults["parameters"],
+        defaults.get("unsupported", {}),
+        run,
+    )
+    resolved: ChainMap[str, Any] = ChainMap(cast("dict[str, Any]", parameters))
+    _check_values(validator, given, defaults["parameters"], resolved)
+
+
 def _check_values(
     v: Validator,
     given: Mapping[str, Any],
@@ -1981,15 +2005,7 @@ def _translate(  # noqa: PLR0913
     )
     p = ChainMap(driver, cast("dict[str, Any]", parameters or {}), default_parameters())
     v = Validator()
-    defaults = _defaults()
-    checks.check_parameters(
-        v,
-        given,
-        defaults["parameters"],
-        defaults.get("unsupported", {}),
-        (time[0], time[-1]),
-    )
-    _check_values(v, given, defaults["parameters"], p)
+    check_parameters(v, given, p, (time[0], time[-1]))
     species = halocarbon_species()
     data = None if emissions is None else _check_emissions(v, emissions, time, species)
     v.check(

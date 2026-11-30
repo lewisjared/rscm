@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import pandas as pd
 import pytest
 
 import rscm
@@ -18,7 +20,9 @@ from . import full_run
 from .test_template import assert_same_timeseries, schema
 
 if TYPE_CHECKING:
-    from rscm.core import Model
+    from collections.abc import Iterable, Mapping
+
+    from rscm.core import Model, ParameterSpace, Scenario, Template
     from rscm.spec import ModelSetup, ModelSpec
 
 ADAPTER: Adapter = magicc7
@@ -147,7 +151,9 @@ def test_parameters():
         assert parameter.kind == ParameterKind.Structure
         assert parameter.default == float(run.parameters[name])
         assert parameter.targets == []
-    assert set(space.names()) <= set(full.default_parameters())
+    keys = {name.partition("[")[0] for name in space.names()}
+    switches = {f"{g}_switchfromconc2emis_year" for g in full.CONCENTRATION_UNITS}
+    assert keys <= {*magicc7.AR6_KEYS, *switches}
 
 
 def test_parameters_reject_a_structure_parameter_in_a_patch():
@@ -223,3 +229,250 @@ def test_inputs_check_the_emissions():
 def test_adapter_is_reachable_from_rscm():
     assert rscm.Adapter is Adapter
     assert "Adapter" in dir(rscm)
+
+
+def compiled(
+    run: full_run.FullRun, **extra: Any
+) -> tuple[magicc7.MAGICC7Spec, Template, Scenario]:
+    spec = magicc7.spec(structure(run, **extra))
+    prescribed = magicc7.inputs(spec, full_run.magicc7_emissions(run))
+    collection = spec.bind(prescribed, run.time_axis).collection()
+    template = spec.compile(run.time_axis, PrescribedLayout.of(collection))
+    return spec, template, template.prepare(collection)
+
+
+def with_values(
+    parameters: Mapping[str, Any], values: Mapping[str, float]
+) -> dict[str, Any]:
+    """MAGICC7 parameters with each ``<key>`` or ``<key>[<index>]`` value set."""
+    out = dict(parameters)
+    for name, value in values.items():
+        key, _, index = name.partition("[")
+        if index:
+            out[key] = [*out[key]]
+            out[key][int(index.rstrip("]"))] = value
+        else:
+            out[key] = value
+    return out
+
+
+def nudged(space: ParameterSpace, names: Iterable[str]) -> dict[str, float]:
+    """Each parameter's default moved a little, to the next integer from an integer."""
+    out = {}
+    for name in names:
+        parameter = space.get(name)
+        assert parameter is not None, name
+        default = parameter.default
+        out[name] = int(default) + 1 if default.is_integer() else default * 1.02
+    return out
+
+
+def pointers(value: Any, prefix: str = "") -> dict[str, Any]:
+    """Every leaf of a component's parameters by its RFC 6901 pointer."""
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            out |= pointers(item, f"{prefix}/{key}")
+        return out
+    if isinstance(value, list | tuple):
+        out = {}
+        for index, item in enumerate(value):
+            out |= pointers(item, f"{prefix}/{index}")
+        return out
+    return {prefix: value}
+
+
+def changed_fields(a: ModelSpec, b: ModelSpec) -> list[tuple[str, str, Any]]:
+    """Each component field that differs from ``a`` in ``b``, with its new value."""
+    out = []
+    for label, component in b.components.items():
+        pa = pointers(dict(a.components[label].parameters), "/parameters")
+        pb = pointers(dict(component.parameters), "/parameters")
+        out += [
+            (label, k, pb.get(k))
+            for k in sorted(pa.keys() | pb.keys())
+            if _changed(pa.get(k), pb.get(k))
+        ]
+    return out
+
+
+def test_ar6_space_declares_every_fixture_key():
+    run = full_run.load_ar6(0)
+    space = magicc7.parameters(magicc7.spec(structure(run)))
+    config = full_run.ar6_config(0)
+    assert list(config) == list(magicc7.AR6_KEYS)
+    for key, value in config.items():
+        if key == "oceancc_model":
+            assert key not in space
+            continue
+        if isinstance(value, list):
+            elements = {f"{key}[{i}]": v for i, v in enumerate(value)}
+        else:
+            elements = {key: value}
+        structural = key in magicc7.AR6_STRUCTURE_KEYS
+        for name, element in elements.items():
+            parameter = space.get(name)
+            assert parameter is not None, name
+            assert parameter.default == float(element), name
+            assert parameter.kind == (
+                ParameterKind.Structure if structural else ParameterKind.Value
+            ), name
+            if structural:
+                assert not parameter.targets, name
+
+
+def sealevel_from_parameters() -> full_run.FullRun:
+    """The sea level run, with thermal expansion from its parameters, not a file."""
+    run = full_run.load_sealevel()
+    return replace(run, parameters={**run.parameters, "file_slr_thexp_params": ""})
+
+
+SPACE_LOADS = {
+    "ar6": lambda: full_run.load_ar6(0),
+    "harmonised": full_run.load_default,
+    "sealevel": sealevel_from_parameters,
+}
+
+
+@pytest.mark.parametrize("load", SPACE_LOADS)
+def test_ar6_space_targets_every_field_a_key_sets(load):
+    """Translating each nudged value changes exactly the fields its targets name."""
+    run = SPACE_LOADS[load]()
+    base = structure(run)
+    spec = magicc7.spec(base)
+    space = magicc7.parameters(spec)
+    for parameter in space:
+        if parameter.kind != ParameterKind.Value:
+            continue
+        name = parameter.name
+        values = nudged(space, [name])
+        other = magicc7.spec(
+            {**base, "parameters": with_values(run.parameters, values)}
+        )
+        changed = changed_fields(spec, other)
+        assert sorted((label, k) for label, k, _ in changed) == sorted(
+            parameter.targets
+        ), name
+        assert all(value == values[name] for *_, value in changed), name
+        initial = [
+            variable
+            for variable, value in other.initial_values.items()
+            if _changed(spec.initial_values[variable], value)
+        ]
+        assert initial == parameter.initial_values, name
+
+
+GROUPS = (
+    "TerrestrialCarbon",
+    "OceanCarbon",
+    "ClimateUDEB",
+    "GHGForcing",
+    "HalocarbonChemistry",
+    "OzoneForcing",
+    "Permafrost",
+    "NitrateCloudForcing",
+    "ForcingAggregation",
+)
+
+
+@pytest.mark.parametrize("load", SPACE_LOADS)
+@pytest.mark.parametrize("group", GROUPS)
+def test_ar6_patches_match_translation(load, group):
+    """Patching every parameter that sets a component matches translating the values."""
+    run = SPACE_LOADS[load]()
+    spec, template, scenario = compiled(run)
+    space = magicc7.parameters(spec)
+    names = [
+        p.name
+        for p in space
+        if p.kind == ParameterKind.Value and any(t[0] == group for t in p.targets)
+    ]
+    if not names:
+        pytest.skip(f"no parameter sets {group}")
+    values = nudged(space, names)
+    resolved = with_values(spec.translation.parameters, values)
+    table = {
+        key: [resolved[key]]
+        for key in magicc7.AR6_KEYS
+        if resolved.get(key) is not None
+    }
+    (patch,) = magicc7.patches(spec, template, table)
+    model = template.instantiate(scenario, patch)
+    model.run()
+    expected = translated(run, parameters=with_values(run.parameters, values))
+    assert_same_timeseries(model, expected.run())
+
+
+@pytest.fixture(scope="module")
+def ar6_compiled() -> tuple[magicc7.MAGICC7Spec, Template, Scenario]:
+    return compiled(full_run.load_ar6(0))
+
+
+def test_ar6_patches_reject_a_differing_structure_value(ar6_compiled):
+    spec, template, _ = ar6_compiled
+    table = full_run.ar6_table((0, 126))
+    table["pf_apply"][1] = 0
+    with pytest.raises(ValueError, match="member 1: pf_apply is 0"):
+        magicc7.patches(spec, template, table)
+
+
+def test_ar6_patches_reject_a_differing_ocean_carbon_model(ar6_compiled):
+    spec, template, _ = ar6_compiled
+    table = full_run.ar6_table((0, 126))
+    table["oceancc_model"][0] = "2D-BERN"
+    with pytest.raises(ValueError, match="member 0: oceancc_model"):
+        magicc7.patches(spec, template, table)
+
+
+def test_ar6_patches_check_values_as_from_magicc7(ar6_compiled):
+    spec, template, _ = ar6_compiled
+    table = full_run.ar6_table((0, 126, 444))
+    table["core_climatesensitivity"][2] = -1.0
+    with pytest.raises(
+        InputValidationError, match=r"member 2 core_climatesensitivity: -1\.0 must be"
+    ):
+        magicc7.patches(spec, template, table)
+
+
+def test_ar6_patches_reject_an_unknown_key(ar6_compiled):
+    spec, template, _ = ar6_compiled
+    table = {**full_run.ar6_table((0,)), "ch4_tausoil": [150.0]}
+    with pytest.raises(ValueError, match="'ch4_tausoil' is not a parameter"):
+        magicc7.patches(spec, template, table)
+
+
+def test_ar6_patches_reject_a_list_of_the_wrong_length(ar6_compiled):
+    spec, template, _ = ar6_compiled
+    table = full_run.ar6_table((0,))
+    table["rf_regions_no3"] = [[1.0, 1.0]]
+    with pytest.raises(ValueError, match="'rf_regions_no3' needs 4 values"):
+        magicc7.patches(spec, template, table)
+
+
+def test_ar6_patches_take_a_dataframe(ar6_compiled):
+    spec, template, scenario = ar6_compiled
+    table = full_run.ar6_table((0, 126))
+    from_frame = magicc7.patches(spec, template, pd.DataFrame(table))
+    from_mapping = magicc7.patches(spec, template, table)
+    assert len(from_frame) == len(from_mapping) == 2
+    for a, b in zip(from_frame, from_mapping, strict=True):
+        first = template.instantiate(scenario, a)
+        second = template.instantiate(scenario, b)
+        first.run()
+        second.run()
+        assert_same_timeseries(first, second)
+
+
+def test_ar6_patches_of_an_empty_table(ar6_compiled):
+    spec, template, _ = ar6_compiled
+    assert (
+        magicc7.patches(spec, template, {key: [] for key in full_run.ar6_config(0)})
+        == []
+    )
+
+
+def test_ar6_patches_without_targets_are_empty(ar6_compiled):
+    spec, template, _ = ar6_compiled
+    table = {key: full_run.ar6_table((0, 126))[key] for key in ("pf_apply", "endyear")}
+    patches = magicc7.patches(spec, template, table)
+    assert [patch.is_empty() for patch in patches] == [True, True]
