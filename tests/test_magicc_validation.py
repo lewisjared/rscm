@@ -302,6 +302,20 @@ def test_every_issue_is_reported_together():
     assert error.value.exit_code == ExitCode.UNSUPPORTED
 
 
+def test_natural_emissions_report_every_missing_species_together():
+    emissions = ramp_emissions()
+    emissions.pop("CH4|Fossil")
+    emissions.pop("N2O|Biosphere")
+
+    with pytest.raises(InputValidationError) as error:
+        full.natural_emissions(YEARS, emissions)
+
+    assert {(i.kind, i.location) for i in error.value.issues} == {
+        (IssueKind.MISSING, "CH4|Fossil"),
+        (IssueKind.MISSING, "N2O|Biosphere"),
+    }
+
+
 @pytest.fixture(scope="module")
 def inputs():
     return full.load_inputs()

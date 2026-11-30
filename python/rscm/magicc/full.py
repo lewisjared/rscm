@@ -1742,14 +1742,12 @@ def natural_emissions(
     p = parameters or default_parameters()
     files = inputs if inputs is not None else load_inputs(p)
     y = np.asarray(years, dtype=np.float64)
-    native = _native(
-        {
-            f"{gas}|{sector}": np.asarray(emissions[f"{gas}|{sector}"])
-            for gas in ("CH4", "N2O")
-            for sector in SECTORS
-        },
-        convention,
-    )
+    keys = [f"{gas}|{sector}" for gas in ("CH4", "N2O") for sector in SECTORS]
+    v = Validator()
+    for key in keys:
+        v.check(key in emissions, IssueKind.MISSING, key, "no emissions given")
+    v.raise_if_any()
+    native = _native({key: np.asarray(emissions[key]) for key in keys}, convention)
     ch4 = _ch4_chemistry(p)
     non_oh_lifetime = ch4.non_oh_lifetime()
     oh_lifetime = ch4.initial_oh_lifetime()
