@@ -392,6 +392,7 @@ print(f"True: {true_temp:.3f} K, observed: {obs_temp:.3f} ± {obs_uncertainty} K
 # The others stay fixed at the spec's true values.
 # `Runner` patches each proposal into a member of the template and runs it,
 # so no model is rebuilt during the calibration.
+# It takes each grid output, such as a four-box temperature, as its global mean.
 
 # %%
 climate_params = ParameterSet()
