@@ -94,12 +94,12 @@ mod component;
 mod example_component;
 mod model;
 pub mod names;
-mod parameter_space;
+pub mod parameter_space;
 pub mod parameters;
-mod pool;
+pub mod pool;
 pub mod spatial;
 pub mod state;
-mod template;
+pub mod template;
 pub mod timeseries;
 mod timeseries_collection;
 

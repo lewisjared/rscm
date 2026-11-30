@@ -11,6 +11,8 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
+from rscm._lib.core import ParameterSpace, Scenario, Template
+
 # Type aliases
 Arr = NDArray[np.float64]
 F = np.float64 | float
@@ -590,6 +592,57 @@ class ModelRunner:
     def output_variables(self) -> list[str]:
         """Get output variable names."""
 
+@final
+class Runner:
+    """
+    Runs members of one template and scenario in parallel batches, patched by name.
+
+    The template is compiled and the scenario prepared once,
+    so a proposal costs a patch and a run, with no model rebuilt.
+    Each output is taken as its global mean for a grid variable, skipping NaN values.
+
+    Parameters
+    ----------
+    template
+        The compiled template to run members of.
+    scenario
+        Prescribed data prepared by `template`.
+    space
+        The parameters members can vary.
+    parameters
+        Names in `space` of the Value parameters to vary, in parameter vector order.
+    outputs
+        Names of variables the template stores to compare with observations.
+    n_threads
+        Threads to run each batch on, or one per core for None.
+
+    Raises
+    ------
+    ValueError
+        For a parameter not in `space` or whose kind is not Value,
+        an output the template does not store, or a scenario another template prepared.
+    """
+
+    def __init__(
+        self,
+        template: Template,
+        scenario: Scenario,
+        space: ParameterSpace,
+        *,
+        parameters: Sequence[str],
+        outputs: Sequence[str],
+        n_threads: int | None = None,
+    ) -> None: ...
+    @property
+    def parameter_names(self) -> list[str]:
+        """Names of the varied parameters, in parameter vector order."""
+    @property
+    def output_variables(self) -> list[str]:
+        """Names of the outputs each run returns."""
+    @property
+    def n_threads(self) -> int:
+        """Threads each batch runs on."""
+
 # ==================== MCMC Ensemble Sampling ====================
 
 @final
@@ -903,7 +956,7 @@ class EnsembleSampler:
     ----------
     parameters : ParameterSet
         Parameter set with prior distributions
-    runner : ModelRunner
+    runner : ModelRunner | Runner
         Model runner for evaluating likelihoods
     likelihood : GaussianLikelihood
         Likelihood function
@@ -925,7 +978,7 @@ class EnsembleSampler:
     def __init__(
         self,
         parameters: ParameterSet,
-        runner: ModelRunner,
+        runner: ModelRunner | Runner,
         likelihood: GaussianLikelihood,
         target: Target,
     ) -> None: ...
@@ -1103,7 +1156,7 @@ class EnsembleSampler:
     @staticmethod
     def with_stretch_parameter(
         parameters: ParameterSet,
-        runner: ModelRunner,
+        runner: ModelRunner | Runner,
         likelihood: GaussianLikelihood,
         target: Target,
         a: F,
@@ -1115,7 +1168,7 @@ class EnsembleSampler:
         ----------
         parameters : ParameterSet
             Parameter set defining prior distributions
-        runner : ModelRunner
+        runner : ModelRunner | Runner
             Model runner for evaluating parameter sets
         likelihood : GaussianLikelihood
             Likelihood function for computing log probability
@@ -1205,7 +1258,7 @@ class PointEstimator:
     ----------
     parameters : ParameterSet
         Parameter set with prior distributions
-    runner : ModelRunner
+    runner : ModelRunner | Runner
         Model runner
     likelihood : GaussianLikelihood
         Likelihood function
@@ -1229,7 +1282,7 @@ class PointEstimator:
     def __init__(
         self,
         parameters: ParameterSet,
-        runner: ModelRunner,
+        runner: ModelRunner | Runner,
         likelihood: GaussianLikelihood,
         target: Target,
     ) -> None: ...
