@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import functools
 import pickle
 from collections.abc import Mapping
@@ -77,7 +76,10 @@ def _structure_key(config: FairConfig) -> bytes:
     """
     blank = {
         **config,
-        "climate": {k: copy.copy(v) for k, v in config["climate"].items()},
+        "climate": {
+            k: np.asarray(v, dtype=np.float64).tolist() if np.ndim(v) else v
+            for k, v in config["climate"].items()
+        },
         "species_configs": dict(config["species_configs"]),
         "species": [dict(s) for s in config["species"]],
     }

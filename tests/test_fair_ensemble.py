@@ -143,3 +143,22 @@ def test_scenarios_with_other_variables(groups: list[list[Hashable]]) -> None:
             result[variable].sel(scenario="b"),
             equal_nan=True,
         ), variable
+
+
+def test_climate_tuples_match_lists(groups: list[list[Hashable]]) -> None:
+    configs = _configs()
+    tuples = copy.deepcopy(configs)
+    for config in tuples.values():
+        climate = config["climate"]
+        for key in ("ocean_heat_capacity", "ocean_heat_transfer"):
+            climate[key] = tuple(climate[key])
+    inputs = {"s": _inputs(*configs.values())}
+
+    expected = run_ensemble(configs, inputs, _time_axis())
+    result = run_ensemble(tuples, inputs, _time_axis())
+
+    assert groups == [list(configs), list(configs)]
+    for variable in expected.data_vars:
+        assert np.array_equal(result[variable], expected[variable], equal_nan=True), (
+            variable
+        )
