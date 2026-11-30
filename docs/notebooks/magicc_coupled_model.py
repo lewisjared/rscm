@@ -86,9 +86,8 @@ from rscm.magicc import (
     PermafrostBuilder,
     SeaLevelRiseBuilder,
     TerrestrialCarbonBuilder,
-    concentration_driven,
-    emissions_driven,
     full,
+    magicc7,
 )
 from rscm.magicc import prescribed as pr
 from rscm.names import (
@@ -1068,21 +1067,25 @@ ax.legend(fontsize=8)
 plt.show()
 
 # %% [markdown]
-# ## The packaged model: `emissions_driven`
+# ## The packaged model: `rscm.magicc.magicc7`
 #
-# `full.from_magicc7` repeats the set-up above.
-# It translates the emissions and MAGICC7 parameter names into a configuration and inputs.
-# It takes emissions in gcages units, such as `Mt CO2/yr`, unless `convention` is MAGICC7.
-# `rscm.magicc.emissions_driven.setup_model` sets up this whole chain from them, with the same lags,
-# and `.run()` builds and runs it.
+# The `rscm.magicc.magicc7` adapter repeats the set-up above.
+# Its `structure` holds what chooses the model: the time axis, the MAGICC7 parameters
+# and the convention of the emissions' units, gcages units such as `Mt CO2/yr` unless it is MAGICC7.
+# `magicc7.natural_emissions` gives the natural emissions that close the budget, as calculated above.
+# `rscm.run_one` translates the structure and emissions,
+# builds this whole chain from them with the same lags and runs it.
 # With the same parameters it gives the same result as the hand-built model.
 
 # %%
 time_axis = TimeAxis.from_values(years)
-config, inputs = full.from_magicc7(
-    time_axis, emissions, parameters=parameters, convention=Convention.MAGICC7
-)
-packaged = emissions_driven.setup_model(config, inputs, time_axis).run()
+structure = {
+    "time_axis": time_axis,
+    "parameters": parameters,
+    "convention": Convention.MAGICC7,
+}
+structure["natural_emissions"] = magicc7.natural_emissions(structure, emissions)
+packaged = rscm.run_one(magicc7, structure, emissions, time_axis)
 packaged_temperature = (
     packaged.timeseries()
     .get_four_box_timeseries_by_name("Surface Air Temperature Change")
@@ -1095,16 +1098,17 @@ print(
 np.testing.assert_array_equal(packaged_temperature, regional_temperature)
 
 # %% [markdown]
-# The configuration is a plain dict, keyed by component, that can be edited before building.
+# `magicc7.spec(structure)` gives the model as data, with each component's parameters by name.
 # Its `initial_values` hold the state at the first time bound.
 
 # %%
-print(sorted(config["components"]))
-print(config["components"]["ClimateUDEB"]["ecs"])
+spec = magicc7.spec(structure)
+print(sorted(spec.components))
+print(spec.components["ClimateUDEB"].parameters["ecs"])
 
 
 # %% [markdown]
-# Without `parameters`, `from_magicc7` uses MAGICC7's default configuration.
+# Without `parameters` in the structure, the adapter uses MAGICC7's default configuration.
 # It prescribes concentrations from MAGICC7's packaged files until 2015
 # and the model calculates them from emissions after.
 # CO2, CH4 and N2O therefore follow the observations until 2015,
@@ -1114,30 +1118,45 @@ print(config["components"]["ClimateUDEB"]["ecs"])
 # A small sweep over `core_climatesensitivity` (ECS) shows the carbon-cycle feedback at work:
 # a more sensitive climate warms more, which weakens the land and ocean sinks and leaves more CO2 in the air.
 # The sweep uses the emissions-driven configuration so that CO2 responds from 1750.
-# It loads the input files once and shares them between the translations.
+# `rscm.run_ensemble` runs it as a table with one member per ECS.
+# It compiles the model once and patches each member's `core_climatesensitivity` in.
+# The structures share the input files, loaded once.
 
 
 # %%
-def run_magicc7(**kwargs):
-    """Translate a MAGICC7 configuration and run the emissions-driven model."""
-    config, inputs = full.from_magicc7(
-        time_axis, emissions, convention=Convention.MAGICC7, **kwargs
-    )
-    return emissions_driven.setup_model(config, inputs, time_axis).run().timeseries()
+def with_natural_emissions(structure):
+    """Return the structure with the natural emissions of the scenario."""
+    return structure | {
+        "natural_emissions": magicc7.natural_emissions(structure, emissions)
+    }
 
 
 input_files = full.load_inputs()
-default = run_magicc7(input_files=input_files)
-sweep = {
-    ecs: run_magicc7(
-        parameters=parameters | {"core_climatesensitivity": ecs},
-        input_files=input_files,
-    )
-    for ecs in (2.0, 3.0, 4.5)
-}
-for ecs, timeseries in sweep.items():
-    co2 = timeseries.get_timeseries_by_name("Atmospheric Concentrations|CO2").values()
-    print(f"ECS {ecs} K: CO2 in 2100 is {co2[years == 2100][0]:.0f} ppm")
+default = rscm.run_one(
+    magicc7,
+    with_natural_emissions(
+        {
+            "time_axis": time_axis,
+            "input_files": input_files,
+            "convention": Convention.MAGICC7,
+        }
+    ),
+    emissions,
+    time_axis,
+).timeseries()
+
+sensitivities = [2.0, 3.0, 4.5]
+sweep = rscm.run_ensemble(
+    magicc7,
+    with_natural_emissions(structure | {"input_files": input_files}),
+    {"SSP2-4.5": emissions},
+    pd.DataFrame({"core_climatesensitivity": sensitivities}, index=sensitivities),
+    ["Atmospheric Concentrations|CO2", "Surface Air Temperature Change"],
+    time_axis,
+).to_xarray()
+for ecs in sensitivities:
+    co2 = sweep.sel(member=ecs, time=2100.0, variable="Atmospheric Concentrations|CO2")
+    print(f"ECS {ecs} K: CO2 in 2100 is {co2.item():.0f} ppm")
 
 # %% tags=["remove_input"]
 fig, axes = plt.subplots(1, 3, figsize=(15, 4))
@@ -1149,11 +1168,9 @@ for gas, unit, ax in zip(("CO2", "N2O"), ("ppm", "ppb"), axes[:2]):
     )
     ax.set_title(f"{gas} concentration ({unit})")
     ax.legend()
-for ecs, timeseries in sweep.items():
-    boxes = timeseries.get_four_box_timeseries_by_name(
-        "Surface Air Temperature Change"
-    ).values()
-    axes[2].plot(years, boxes @ area, label=f"ECS {ecs} K")
+for ecs in sensitivities:
+    temperature = sweep.sel(member=ecs, variable="Surface Air Temperature Change")
+    axes[2].plot(years, temperature.squeeze("scenario"), label=f"ECS {ecs} K")
 axes[2].set_title("Surface air temperature change (K)")
 axes[2].legend()
 fig.tight_layout()
@@ -1166,23 +1183,20 @@ plt.show()
 # RSCM keeps that as a separate model, `rscm.magicc.concentration_driven`,
 # because it calculates inverse emissions only for CH4.
 # It has the same components and forces every switch year to infinity.
-# `from_magicc7` with `concentration_driven=True` prescribes every concentration for the whole run.
+# `concentration_driven=True` in the structure prescribes every concentration for the whole run.
 #
 # The carbon cycle still follows the prescribed CO2,
 # and `CH4Chemistry` writes the anthropogenic CH4 emissions that reproduce the prescribed CH4.
 
 # %%
-config, inputs = full.from_magicc7(
-    time_axis,
+concentrations = rscm.run_one(
+    magicc7,
+    with_natural_emissions(
+        structure | {"input_files": input_files, "concentration_driven": True}
+    ),
     emissions,
-    parameters=parameters,
-    input_files=input_files,
-    convention=Convention.MAGICC7,
-    concentration_driven=True,
-)
-concentrations = (
-    concentration_driven.setup_model(config, inputs, time_axis).run().timeseries()
-)
+    time_axis,
+).timeseries()
 
 # %% [markdown]
 # Until 2015 its temperature matches the MAGICC7 default run, which prescribes the same concentrations.

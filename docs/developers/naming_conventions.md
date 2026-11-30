@@ -12,7 +12,8 @@ When a rule and the code disagree, fix one of them in the same PR.
 - A variable has one `unit`, never `units`: `Input(..., unit="K")`, `Timeseries.unit`.
 - The grid field and keyword is `grid`, and its enum is `GridType`: `Input(..., grid="four_box")`.
 - The four-box grid is `FourBox` in types, `four_box` in snake case and four-box in prose.
-- Every entry point takes the time axis as `time_axis: TimeAxis`: `from_magicc7(time_axis, ...)`.
+- Every entry point takes the time axis as `time_axis: TimeAxis`:
+  `rscm.run_one(adapter, structure, inputs, time_axis)`.
 - `solve` takes `t_current` and `t_next`, and every index argument is `time_index`: `Timeseries.at`.
 - Prose says step, and substep for a component's inner steps, never timestep or time step.
 - Type names say `Parameters` and public arguments say `parameters`: `ParameterSet(parameters=...)`.
@@ -26,8 +27,11 @@ When a rule and the code disagree, fix one of them in the same PR.
 - `Builder` names an object, and `build_` a function that returns a `Model`: `ModelBuilder`, `build_models`.
 - A function that returns components by label is `components`: `rscm.fair.config.components`.
 - A function that returns components as specs by name is `component_specs`: `rscm.fair.config.component_specs`.
-- Each model package has `setup_model`, which returns a `ModelSetup`.
-  Building, running and running in parallel are shared: `setup.build()`, `setup.run()`, `run_all(setups)`.
+- Each model package has an adapter with the functions `spec`, `inputs`, `parameters` and `patches`:
+  `rscm.magicc.magicc7`, `rscm.fair.adapter`.
+  Its `spec` takes a `structure`, a mapping of the keys that choose the model.
+- Running is shared: `rscm.run_one` for one member, `rscm.run_ensemble` for a table of members
+  and `rscm.calibrate.Runner` for calibration.
 - A component declares a `VariableDefinition` with a `VariableRole` of `Input`, `Output` or `State`.
 - Each model package publishes its lags as `Lag` data, `LAGS` or `lags(config)`,
   and applies them to a builder with `with_lags(builder, ...)`: `rscm.magicc.model.LAGS`.

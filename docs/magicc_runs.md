@@ -10,12 +10,13 @@ of every gas but CH4.
 | `rscm.magicc.emissions_driven`     | From emissions, optionally prescribed until a year | Yes           |
 | `rscm.magicc.concentration_driven` | Prescribed for the whole run                       | Yes           |
 
-As in FaIR, building a model is separate from running it.
-Each module has `setup_model(config, inputs, time_axis)`, which returns a `rscm.spec.ModelSetup`.
-`setup.build()` returns an unrun `Model` and `setup.run()` a run one.
-`rscm.spec.run_all` runs many setups in parallel, from either model or from FaIR.
-`rscm.magicc.full.from_magicc7` translates MAGICC7's configuration, input files and emissions
-into the `config` and `inputs` both models take.
+`rscm.magicc.magicc7` is the adapter that translates MAGICC7's configuration, input files and emissions
+into either model.
+`rscm.run_one` runs one configuration and returns the run `Model`.
+`rscm.run_ensemble` runs a table of members in several scenarios in parallel,
+compiling each model once rather than once per member.
+`rscm.magicc.full.from_magicc7` gives the same translation as a plain `config` and `inputs`,
+which [inspecting a model](#inspecting-a-model-before-building) builds a setup from.
 
 The [coupled MAGICC model](notebooks/magicc_coupled_model.py) tutorial wires the components in by hand.
 The [module specifications](modules/README.md) describe each MAGICC7 module and its implementation status.
@@ -24,8 +25,10 @@ The [module specifications](modules/README.md) describe each MAGICC7 module and 
 
 ```python
 import numpy as np
+
+import rscm
 from rscm.core import TimeAxis
-from rscm.magicc import emissions_driven, full
+from rscm.magicc import full, magicc7
 
 years = np.arange(1750.0, 2101.0)
 time_axis = TimeAxis.from_values(years)
@@ -38,15 +41,21 @@ emissions = {
 }
 emissions |= {species: np.zeros(len(years)) for species in full.halocarbon_species()}
 
-config, inputs = full.from_magicc7(
-    time_axis, emissions, parameters={"core_climatesensitivity": 3.0}
-)
-model = emissions_driven.setup_model(config, inputs, time_axis).run()
+structure = {"time_axis": time_axis, "parameters": {"core_climatesensitivity": 3.0}}
+structure["natural_emissions"] = magicc7.natural_emissions(structure, emissions)
+model = rscm.run_one(magicc7, structure, emissions, time_axis)
 timeseries = model.timeseries()
 co2 = timeseries["Atmospheric Concentrations|CO2"].values()
 temperature = timeseries["Surface Air Temperature Change"].global_mean().values()
 results = timeseries.to_dataframe(global_mean=True)
 ```
+
+`structure` holds what chooses the model: the keyword arguments of `from_magicc7` but the emissions.
+It must hold `time_axis`, although `run_one` takes the time axis as an argument too.
+It must also hold `natural_emissions`, the natural CH4 and N2O emissions that close MAGICC7's budget,
+which `magicc7.natural_emissions(structure, emissions)` calculates.
+Scenarios with the same emissions in MAGICC7's budget years share them,
+so `run_ensemble` runs such scenarios with one structure.
 
 `global_mean()` weights the four boxes by the model's grid weights, `prescribed.area_fractions()`.
 `to_dataframe` holds every variable, with a `World` row for each four-box variable,
@@ -57,7 +66,7 @@ RSCM measures forcing from the first year's concentrations,
 so a run that starts in another year would not match MAGICC7.
 The run must end in or after 1766, the year after the last aerosol or land-use forcing file starts,
 and no later than the solar forcing file ends, 2500 for the packaged one.
-`from_magicc7` rejects any other time axis, stating the years it allows.
+`magicc7.spec` rejects any other time axis, stating the years it allows.
 A run that ends before 2019 scales its aerosol and land-use forcing in its last year, as MAGICC7 does.
 
 `emissions` holds one value per year for `"<species>|Fossil"` and `"<species>|Biosphere"`
@@ -84,7 +93,7 @@ convert_variable_name("Emissions|CO2|MAGICC AFOLU")  # "Emissions|CO2|Biosphere"
 
 Drop the leading `Emissions|` from the translated name to get the `emissions` key.
 
-`run()` returns the `Model` after its last step.
+`run_one` returns the `Model` after its last step.
 Read outputs from `model.timeseries()`.
 A CO2, CH4 or N2O concentration that falls to zero or below, such as under large negative emissions,
 stops the run with a `RuntimeError` naming the gas and year, where MAGICC7 stops on the NaN forcing it gives.
@@ -97,9 +106,10 @@ Their grid weights are always MAGICC7's default land fractions, 42% of the north
 and 21% of the southern, as `prescribed.area_fractions()` gives.
 Overriding the `ClimateUDEB` land fractions in the configuration does not change them.
 
-The keyword arguments of `from_magicc7` override MAGICC7's setup:
+The keys of `structure`, like the keyword arguments of `from_magicc7`, override MAGICC7's setup:
 
 - `parameters` takes MAGICC7 configuration names in lower case, such as `core_climatesensitivity`.
+  `run_one`'s own `parameters` takes the same names for one member, see [Ensembles](#ensembles).
   `full.default_parameters()` gives MAGICC7 v7.5.3's defaults for every name the translation reads.
   A name that is neither read nor known to MAGICC7 is rejected, with the closest known name as a hint.
   A MAGICC7 name for a feature RSCM lacks is rejected when its value would change the run.
@@ -115,6 +125,8 @@ The keyword arguments of `from_magicc7` override MAGICC7's setup:
   Load them once and pass them to every translation of an ensemble.
 - `concentration_driven=True` prescribes every concentration for the whole run,
   for the concentration-driven model.
+- `bugs` chooses the MAGICC7 bugs to reproduce, see [MAGICC7 bugs](#magicc7-bugs).
+- `convention` chooses the units of the emissions.
 
 The forcing MAGICC7 prescribes before the run comes from `rscm.magicc.prescribed`
 and MAGICC7's input files packaged in `rscm.magicc`.
@@ -146,9 +158,71 @@ They are stated parameters of the components, so they can be changed on the conf
 `N2OChemistryBuilder.natural_emissions_in_balance` instead gives the natural N2O emissions
 that hold the starting concentration over the first step, as MAGICC v8 can.
 
+## Ensembles
+
+`rscm.run_ensemble` runs every member of a table in every scenario, on one thread pool.
+The table is a mapping from column name to one value per member, or a `pandas.DataFrame`.
+
+```python
+import pandas as pd
+
+members = pd.DataFrame({"core_climatesensitivity": [2.0, 3.0, 4.5]})
+result = rscm.run_ensemble(
+    magicc7,
+    structure,
+    {"ramp": emissions},
+    members,
+    ["Surface Air Temperature Change", "Atmospheric Concentrations|CO2"],
+    time_axis,
+)
+temperature = result.to_xarray().sel(variable="Surface Air Temperature Change")
+```
+
+`to_xarray()` returns a `DataArray` with `scenario`, `member`, `variable` and `time` dimensions,
+and a `unit` coordinate on `variable`.
+A four-box output, such as surface air temperature change, is its global mean.
+A member that fails holds NaN, and `result.errors` names its scenario, member and error.
+
+`run_ensemble` sorts the columns by the parameters of `magicc7.parameters(magicc7.spec(structure))`:
+
+- A Structure parameter, such as `pf_apply` or `co2_switchfromconc2emis_year`, chooses the model.
+  Its values are merged into `structure` by name, and members are grouped by them.
+- A column of text that is not a parameter, such as `oceancc_model`, groups the members too.
+  It still goes to `magicc7.patches`, which checks it against the group's model.
+- Every other column goes to `magicc7.patches`, which rejects a name it does not take.
+
+Each group compiles one model and prepares each scenario once, and `result.groups` counts them.
+`magicc7.spec` takes each key of `magicc7.AR6_STRUCTURE_KEYS` and each `<group>_switchfromconc2emis_year`
+as a key of `structure`, which is how a group's values reach it.
+With more than one group, an error from `magicc7.patches` numbers the member within its group,
+not within the table.
+
+`run_one` takes one row of such a table as `parameters`, and sorts its columns the same way.
+So an AR6 member's configuration runs as it is,
+or the configurations of the AR6 drawnset make a table with one row per member:
+
+```python
+import json
+
+with open("0fd0f62-derived-metrics-id-f023edb-drawnset.json") as f:
+    configurations = json.load(f)["configurations"]
+configs = [{k.lower(): v for k, v in c["nml_allcfgs"].items()} for c in configurations]
+
+model = rscm.run_one(magicc7, structure, emissions, time_axis, parameters=configs[0])
+table = {key: [config[key] for config in configs] for key in configs[0]}
+result = rscm.run_ensemble(
+    magicc7, structure, {"ramp": emissions}, table, ["Surface Air Temperature Change"], time_axis
+)
+```
+
+All 600 AR6 members share one model, so `result.groups` is 1.
+`magicc7.parameters` lists what a member can set, as `magicc7.AR6_KEYS` names them.
+A list key, such as `slr_expansion_params`, gives one parameter per element, named `<key>[<index>]`.
+
 ## Validation and exit codes
 
-`from_magicc7` checks the configuration, emissions and input files before it builds anything.
+`magicc7.spec` and `magicc7.inputs` check the configuration, emissions and input files
+before anything is built, as `from_magicc7` does.
 It collects every problem and raises them together as one `rscm.validation.InputValidationError`,
 a `ValueError` whose `issues` name the kind, location and reason of each.
 Its `exit_code` follows BSD `sysexits.h`, from the first issue:
@@ -174,7 +248,11 @@ onto its first or last year.
 
 ## Configuration and inputs
 
-The configuration is a plain dict that can be edited before building:
+`full.from_magicc7` takes the time axis, the emissions and the other keys of a structure as keyword arguments,
+all but `natural_emissions`, which it calculates.
+It returns the translation as plain data,
+the `config` and `inputs` that [inspecting a model](#inspecting-a-model-before-building) builds a setup from.
+The configuration is a dict that can be edited before building:
 
 - `components` maps each component name, such as `"TerrestrialCarbon"`, to its Rust parameters.
   A model rejects a configuration that lacks one of its `COMPONENTS`
@@ -198,9 +276,15 @@ The configuration is a plain dict that can be edited before building:
   every F-gas follows `rf_regions_fgas`, and the F-gas forcing starts from zero.
 
 ```python
+config, inputs = full.from_magicc7(
+    time_axis, emissions, parameters={"core_climatesensitivity": 3.0}
+)
 config["components"]["ClimateUDEB"]["ecs"] = 2.5
-model = emissions_driven.setup_model(config, inputs, time_axis).run()
 ```
+
+A MAGICC7 parameter in `magicc7.parameters` needs no edit, because each member patches it in.
+`parameters={"core_climatesensitivity": 2.5}` in `run_one` sets the `ecs` of `ClimateUDEB`
+and `ForcingAggregation`, the fields `magicc7.ECS_TARGETS` lists.
 
 `inputs` maps each prescribed variable to its values and unit, with one value per time bound.
 Four-box values have four columns and hemispheric values two.
@@ -218,7 +302,7 @@ its lags, initial values and prescribed data.
 Printing it summarises them and names any input that nothing supplies.
 
 ```python
-from rscm.magicc import concentration_driven
+from rscm.magicc import concentration_driven, emissions_driven
 from rscm.spec import diff
 
 setup = emissions_driven.setup_model(config, inputs, time_axis)
@@ -288,15 +372,14 @@ With every switch year at or before the first year, the chain runs from emission
 ## Concentration-driven model
 
 `rscm.magicc.concentration_driven` has the components of the emissions-driven model.
-`setup_model` sets every concentration switch year to infinity, whatever the configuration holds,
+It sets every concentration switch year to infinity, whatever the configuration holds,
 so CO2, CH4, N2O and every halocarbon follow their prescribed concentrations for the whole run.
 The carbon cycle still runs, so land and ocean fluxes and pools follow the prescribed CO2.
 
 ```python
-from rscm.magicc import concentration_driven
-
-config, inputs = full.from_magicc7(time_axis, emissions, concentration_driven=True)
-model = concentration_driven.setup_model(config, inputs, time_axis).run()
+structure = {"time_axis": time_axis, "concentration_driven": True}
+structure["natural_emissions"] = magicc7.natural_emissions(structure, emissions)
+model = rscm.run_one(magicc7, structure, emissions, time_axis)
 ```
 
 `CH4Chemistry` writes the anthropogenic CH4 emissions that reproduce the prescribed concentration
@@ -357,12 +440,14 @@ They then read `Emissions|CH4|Permafrost` and `Emissions|CO2|Permafrost`.
 - `antarctic_response_overflow`: Antarctic discharge raises the response age to powers in 32-bit integers.
 - `antarctic_early_release`: a delayed Antarctic region releases a year of melt before it starts.
 
-`bugs` takes a release in `full.BUG_COMPATIBILITY` or the names to reproduce:
+The `bugs` key of `structure` takes a release in `full.BUG_COMPATIBILITY` or the names to reproduce:
 
 ```python
-config, inputs = full.from_magicc7(time_axis, emissions, bugs=())  # fix them all
-config, inputs = full.from_magicc7(time_axis, emissions, bugs=["unset_lamcalc_error"])
+structure = {"time_axis": time_axis, "bugs": ()}  # fix them all
+structure = {"time_axis": time_axis, "bugs": ["unset_lamcalc_error"]}
 ```
+
+Add `natural_emissions` to the structure as in [the first run](#running-a-magicc7-configuration).
 
 The LAMCALC and Antarctic bugs set an `include_*` parameter of the component they affect,
 `ClimateUDEB` and `ForcingAggregation` for LAMCALC and `SeaLevelRise` for Antarctic discharge.

@@ -152,7 +152,12 @@ model = (
 A [`ModelSpec`][rscm.spec.ModelSpec] describes the same model as data before anything is built:
 each component as its builder and parameters, the lags, initial values and grid weights.
 Binding prescribed data and a time axis gives a [`ModelSetup`][rscm.spec.ModelSetup],
-which prints a summary, lists the inputs nothing supplies and builds the model.
+which prints a summary and lists the inputs nothing supplies.
+Compiling the spec gives a [`Template`][rscm.core.Template], planned once for many members.
+The template prepares each scenario's data once,
+and instantiates a member from a prepared scenario and a [`Patch`][rscm.core.Patch].
+A [`ParameterSpace`][rscm.core.ParameterSpace] names the fields a member can change
+and makes its patch from values by name.
 
 This spec couples the one-box carbon cycle to the two-layer model.
 The carbon cycle reads the previous year's temperature through the lag:
@@ -163,7 +168,15 @@ from dataclasses import asdict
 import numpy as np
 from rscm.components import CarbonCycleBuilder
 from rscm.config.models.two_layer import TwoLayerParameters
-from rscm.core import InterpolationStrategy, TimeAxis, Timeseries
+from rscm.core import (
+    InterpolationStrategy,
+    Parameter,
+    ParameterKind,
+    ParameterSpace,
+    PrescribedLayout,
+    TimeAxis,
+    Timeseries,
+)
 from rscm.spec import ComponentSpec, Lag, ModelSpec
 from rscm.two_layer import TwoLayerBuilder
 
@@ -196,15 +209,35 @@ setup = spec.bind(
 )
 print(setup)
 setup.prescribed_inputs()  # inputs no component produces, and whether each is supplied
-model = setup.build()
+
+collection = setup.collection()
+template = spec.compile(time_axis, PrescribedLayout.of(collection))
+scenario = template.prepare(collection)
+space = ParameterSpace(
+    [
+        Parameter(
+            "lambda0",
+            ParameterKind.Value,
+            1.0,
+            targets=[("TwoLayer", "/parameters/lambda0")],
+        )
+    ]
+)
+model = template.instantiate(scenario, space.patch(template, {"lambda0": 1.2}))
+model.run()
 ```
 
 A component builder from Rust gets its parameters through `from_parameters`,
 and a Python component class gets them as keyword arguments.
-`rscm.fair.setup_model` and `rscm.magicc.emissions_driven.setup_model` return the setup of a configuration,
+An [adapter][rscm.spec.Adapter], such as `rscm.magicc.magicc7` or `rscm.fair.adapter`,
+gives the spec of a packaged model's configuration, its parameter space and each scenario's prescribed data,
 so a packaged model and a hand-written one are explored the same way.
 `rscm.spec.diff` shows what differs between two setups.
-`rscm.spec.run_all(setups)` builds and runs many setups in parallel, whichever models they come from.
+`rscm.run_one(adapter, structure, inputs, time_axis)` runs one member of an adapter through these stages
+and returns the model.
+`rscm.run_ensemble` runs a table of members in several scenarios on one thread pool,
+compiling once per group of members that share a spec,
+see [MAGICC runs](magicc_runs.md#ensembles) and [FaIR runs](fair_runs.md#ensembles).
 
 ### Dependency Graph
 
@@ -372,21 +405,20 @@ models = build_models([make_builder(p) for p in parameter_sets])
 run_models(models)
 ```
 
-`run_builders` does both for any iterable of builders,
-starting each run as soon as the iterable yields its builder,
-so a generator that makes builders overlaps with the runs of earlier ones.
-`rscm.spec.run_all` does the same for setups.
+Members of one model are cheaper through `rscm.run_ensemble`,
+which compiles the model once and patches each member in, rather than building each.
 Each model owns its state, so the results are the same as running the models in turn.
 `n_threads` limits the thread count, and the default is one thread per core.
 Each call with `n_threads` starts its own threads.
 A `ThreadPool` passed as `pool` keeps one set of threads across calls:
 
 ```python
-from rscm.core import ThreadPool, run_builders
+from rscm.core import ThreadPool, build_models, run_models
 
 pool = ThreadPool(8)
 for batch in batches:
-    models = run_builders((make_builder(p) for p in batch), pool=pool)
+    models = build_models([make_builder(p) for p in batch], pool=pool)
+    run_models(models, pool=pool)
 ```
 
 Python components hold the GIL while they solve, so models with Python components gain less.

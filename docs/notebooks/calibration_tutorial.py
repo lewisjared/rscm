@@ -27,7 +27,7 @@
 # This tutorial covers:
 #
 # - **Part 1**: The basic calibration workflow with a simple quadratic model.
-# - **Part 2**: Calibrating a two-layer climate model.
+# - **Part 2**: Calibrating a two-layer climate model compiled once as a template.
 # - **Part 3**: Checkpoint and resume, thinning, persistence and DataFrame integration.
 
 # %% [markdown]
@@ -47,6 +47,7 @@ from rscm.calibrate import (
     Optimiser,
     ParameterSet,
     PointEstimator,
+    Runner,
     Target,
     Uniform,
     WalkerInit,
@@ -316,44 +317,27 @@ plt.show()
 # The second example calibrates the two-layer energy balance model.
 # It simulates surface and deep ocean temperatures in response to radiative forcing.
 #
-# ### Running the Model
+# ### The Model
 #
-# `run_two_layer` builds the component from a full parameter dict, applies a constant 3 W/m² forcing
-# from 2000 to 2010 and returns the surface air temperature change in 2010.
-# The forcing collection also holds the starting temperatures, so it is built once and reused.
+# A `ModelSpec` describes the model: the two-layer component with the true parameters,
+# and the temperatures it starts from.
+# It is compiled once into a template, for a constant 3 W/m² forcing from 2000 to 2010.
+# The template prepares the forcing once as a scenario, and every member reuses it.
 
 # %%
-from rscm.core import InterpolationStrategy, TimeAxis, Timeseries, TimeseriesCollection
+from rscm.core import (
+    InterpolationStrategy,
+    Parameter,
+    ParameterKind,
+    ParameterSpace,
+    PrescribedLayout,
+    TimeAxis,
+    Timeseries,
+    TimeseriesCollection,
+)
+from rscm.spec import ComponentSpec, ModelSpec
 from rscm.two_layer import TwoLayerBuilder
 
-time_axis = TimeAxis.from_values(np.array([2000.0, 2010.0]))
-forcing = TimeseriesCollection()
-for name, value, unit in [
-    ("Effective Radiative Forcing", 3.0, "W/m^2"),
-    ("Surface Air Temperature Change", 0.0, "K"),
-    ("Ocean Temperature|Layer 2", 0.0, "K"),
-]:
-    forcing.add_timeseries(
-        name,
-        Timeseries(
-            np.array([value, value]), time_axis, unit, InterpolationStrategy.Previous
-        ),
-    )
-
-
-def run_two_layer(parameters: dict) -> float:
-    """Return the 2010 surface air temperature change for a full parameter set."""
-    component = TwoLayerBuilder.from_parameters(parameters).build()
-    result = component.solve(2000, 2010, forcing)
-    return float(result.get("Surface Air Temperature Change").as_scalar())
-
-
-# %% [markdown]
-# ### Synthetic Temperature Observation
-#
-# The "true" model gives one observation of the 2010 temperature, with added noise.
-
-# %%
 true_climate_params = {
     "lambda0": 1.1,  # W/(m² K)
     "deep_ocean_efficacy": 1.3,
@@ -363,7 +347,38 @@ true_climate_params = {
     "heat_capacity_surface": 8.0,  # W yr/(m² K)
 }
 
-true_temp = run_two_layer(true_climate_params)
+time_axis = TimeAxis.from_values(np.array([2000.0, 2010.0]))
+forcing = TimeseriesCollection()
+forcing.add_timeseries(
+    "Effective Radiative Forcing",
+    Timeseries(
+        np.array([3.0, 3.0]), time_axis, "W/m^2", InterpolationStrategy.Previous
+    ),
+)
+spec = ModelSpec(
+    components={"TwoLayer": ComponentSpec(TwoLayerBuilder, true_climate_params)},
+    initial_values={
+        "Surface Air Temperature Change": 0.0,
+        "Ocean Temperature|Layer 2": 0.0,
+    },
+)
+template = spec.compile(time_axis, PrescribedLayout.of(forcing))
+scenario = template.prepare(forcing)
+
+# %% [markdown]
+# ### Synthetic Temperature Observation
+#
+# The "true" model, the template's member without a patch,
+# gives one observation of the 2010 temperature, with added noise.
+
+# %%
+true_model = template.instantiate(scenario)
+true_model.run()
+true_temp = float(
+    true_model.timeseries()
+    .get_timeseries_by_name("Surface Air Temperature Change")
+    .at_time(2010.0)
+)
 obs_temp = true_temp + np.random.normal(0, 0.05)
 obs_uncertainty = 0.1  # K
 
@@ -373,8 +388,11 @@ print(f"True: {true_temp:.3f} K, observed: {obs_temp:.3f} ± {obs_uncertainty} K
 # ### Calibration Setup
 #
 # Two parameters are calibrated: `lambda0` (climate feedback) and `a` (nonlinear feedback).
-# The others stay fixed at their true values,
-# so the model factory merges the sampled values into `fixed_climate_params`.
+# A `ParameterSpace` declares them, each with the component field it sets.
+# The others stay fixed at the spec's true values.
+# `Runner` patches each proposal into a member of the template and runs it,
+# so no model is rebuilt during the calibration.
+# It takes each grid output, such as a four-box temperature, as its global mean.
 
 # %%
 climate_params = ParameterSet()
@@ -386,23 +404,23 @@ climate_target.add_observation(
     "Surface Air Temperature Change", 2010.0, obs_temp, obs_uncertainty
 )
 
-fixed_climate_params = {
-    name: value
-    for name, value in true_climate_params.items()
-    if name not in climate_params.parameter_names
-}
-
-
-def climate_model_factory(param_values):
-    """Run the two-layer model with the sampled parameters."""
-    temperature = run_two_layer({**fixed_climate_params, **param_values})
-    return {"Surface Air Temperature Change": {2010.0: temperature}}
-
-
-climate_runner = ModelRunner(
-    model_factory=climate_model_factory,
-    parameter_names=climate_params.parameter_names,
-    output_variables=["Surface Air Temperature Change"],
+space = ParameterSpace(
+    [
+        Parameter(
+            name,
+            ParameterKind.Value,
+            true_climate_params[name],
+            targets=[("TwoLayer", f"/parameters/{name}")],
+        )
+        for name in climate_params.parameter_names
+    ]
+)
+climate_runner = Runner(
+    template,
+    scenario,
+    space,
+    parameters=climate_params.parameter_names,
+    outputs=["Surface Air Temperature Change"],
 )
 
 # %% [markdown]
