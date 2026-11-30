@@ -10,7 +10,7 @@ so the code below works for MAGICC, FaIR, the two-layer model and models you bui
 | `from_dataframe(df)`             | a wide DataFrame                 | a `TimeseriesCollection`                 |
 | `to_xarray(timeseries)`          | a collection or a dict of series | an `xarray.Dataset`                      |
 | `from_xarray(ds)`                | a Dataset                        | a `TimeseriesCollection`                 |
-| `to_inputs(data, time_axis)`     | a DataFrame or a collection      | `(values, unit)` inputs of `rscm.run_one` |
+| `to_inputs(data, time_axis)`     | a DataFrame or a collection      | `(values, unit)` inputs of an adapter    |
 | `from_inputs(inputs, time_axis)` | `(values, unit)` inputs          | a `TimeseriesCollection`                 |
 
 `TimeseriesCollection` has the first four as methods:
@@ -158,7 +158,8 @@ so `from_inputs(inputs, time_axis).to_dataframe()` shows the inputs that `from_m
 The inputs carry only values and units.
 `from_inputs` takes `interpolation_strategy` and `grid_weights` as `from_dataframe` does,
 and otherwise reads every series as linear on its grid's default weights.
-The `inputs` of `rscm.fair.adapter` and `rscm.magicc.magicc7` build their prescribed series with `from_inputs` too.
+The `inputs` of `rscm.fair.adapter` and `rscm.magicc.magicc7`
+build their prescribed series with `from_inputs` too.
 FaIR's are `Previous`, so pass `interpolation_strategy=InterpolationStrategy.Previous`
 to see FaIR inputs as `from_fair` does.
 MAGICC's are linear, with `rscm.magicc.prescribed.area_fractions()` as four-box weights.

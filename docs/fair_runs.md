@@ -10,7 +10,8 @@ It reproduces FaIR's default methods to a relative tolerance of 1e-9:
 Variables use RSCM names (see `rscm.fair.naming`) and keep FaIR's units.
 FaIR's emissions are on timepoints, one per step.
 Its concentrations, forcing and temperatures are on timebounds, one more than the steps.
-`rscm.run_one`, `rscm.run_ensemble` and `rscm.fair.run_ensemble` take a time axis with a step starting at each timebound,
+`rscm.run_one`, `rscm.run_ensemble` and `rscm.fair.run_ensemble` take a time axis
+with a step starting at each timebound,
 `TimeAxis.from_values(timebounds)`.
 
 ## Components
@@ -107,7 +108,8 @@ so members that differ only in `forcing_scale` share one scenario.
 
 ## Ensembles
 
-`rscm.fair.run_ensemble` runs every configuration on every scenario and returns an `xarray.Dataset` in FaIR's layout,
+`rscm.fair.run_ensemble` runs every configuration on every scenario
+and returns an `xarray.Dataset` in FaIR's layout,
 with `timebounds`, `timepoints`, `scenario`, `config`, `specie` and `layer` dimensions:
 
 ```python
@@ -117,9 +119,8 @@ result = run_ensemble(configs, {"historical": inputs}, time_axis)
 result.temperature.sel(layer=0, scenario="historical")
 ```
 
-Each member is its own model.
-The members of each scenario run in parallel, on `n_threads` threads or one per core,
-and each member starts running while the next is set up.
+Configurations that differ only in fair-calibrate's columns share one model,
+compiled once and run through `rscm.run_ensemble` on `n_threads` threads, or one per core.
 It needs xarray, from the `fair` extra (`pip install 'rscm[fair]'`).
 
 `rscm.run_ensemble` runs the rows of fair-calibrate's posterior CSV instead, for results in another layout.
@@ -172,7 +173,8 @@ A member runs bitwise like `rscm.run_one` with its own configuration as the stru
 A zero `erfari_radiative_efficiency` or `aci_shape` leaves its species out of the forcing,
 so `patches` raises if a member's is zero where the spec's is not, or the other way round.
 Such a member needs its own spec, and `rscm.run_one` and `rscm.run_ensemble` raise naming it.
-`rscm.fair.run_ensemble` takes each member's configuration, so it runs members with any zero pattern.
+`rscm.fair.run_ensemble` takes each member's configuration and gives each zero pattern its own spec,
+so it runs such members alongside the others.
 
 ## Converting from FaIR
 

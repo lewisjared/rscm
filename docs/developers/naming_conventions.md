@@ -12,7 +12,8 @@ When a rule and the code disagree, fix one of them in the same PR.
 - A variable has one `unit`, never `units`: `Input(..., unit="K")`, `Timeseries.unit`.
 - The grid field and keyword is `grid`, and its enum is `GridType`: `Input(..., grid="four_box")`.
 - The four-box grid is `FourBox` in types, `four_box` in snake case and four-box in prose.
-- Every entry point takes the time axis as `time_axis: TimeAxis`: `rscm.run_one(adapter, structure, inputs, time_axis)`.
+- Every entry point takes the time axis as `time_axis: TimeAxis`:
+  `rscm.run_one(adapter, structure, inputs, time_axis)`.
 - `solve` takes `t_current` and `t_next`, and every index argument is `time_index`: `Timeseries.at`.
 - Prose says step, and substep for a component's inner steps, never timestep or time step.
 - Type names say `Parameters` and public arguments say `parameters`: `ParameterSet(parameters=...)`.
