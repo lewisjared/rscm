@@ -642,7 +642,6 @@ class Runner:
         template: Template,
         scenario: Scenario,
         space: ParameterSpace,
-        /,
         *,
         parameters: Sequence[str],
         outputs: Sequence[str],

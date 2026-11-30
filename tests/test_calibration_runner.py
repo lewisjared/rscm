@@ -185,9 +185,15 @@ def test_an_adapter_gives_the_template_chain(template, scenario, space):
     assert_same_chain(sample(adapted), expected)
 
 
-def test_a_wrong_number_of_arguments_raises(template, scenario):
-    with pytest.raises(TypeError, match="3 or 4 positional arguments, not 2"):
-        Runner(template, scenario, parameters=NAMES, outputs=[TEMPERATURE])
+def test_takes_the_template_form_by_keyword(template, scenario, space):
+    built = Runner(
+        template=template,
+        scenario=scenario,
+        space=space,
+        parameters=NAMES,
+        outputs=[TEMPERATURE],
+    )
+    assert built.parameter_names == NAMES
 
 
 def test_thread_count_does_not_change_the_chain(template, scenario, space):
