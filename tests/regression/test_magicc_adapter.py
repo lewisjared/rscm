@@ -217,6 +217,17 @@ def test_spec_rejects_unknown_keys():
         magicc7.spec({**structure(run), "emissions": {}})
 
 
+def test_spec_takes_structure_values_by_name():
+    run = full_run.load()
+    base = structure(run)
+    values = {"pf_apply": 1, "oceancc_model": "HILDA"}
+    by_name = magicc7.spec({**base, **values})
+    merged = magicc7.spec({**base, "parameters": {**run.parameters, **values}})
+    assert_same_spec(by_name, merged)
+    with pytest.raises(AssertionError):
+        assert_same_spec(by_name, magicc7.spec(base))
+
+
 def test_inputs_check_the_emissions():
     run = full_run.load()
     spec = magicc7.spec(structure(run))

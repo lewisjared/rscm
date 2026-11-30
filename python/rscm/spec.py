@@ -52,6 +52,7 @@ if TYPE_CHECKING:
         GridType,
         Model,
         ParameterSpace,
+        Patch,
         PrescribedInput,
         PrescribedLayout,
         Template,
@@ -218,7 +219,10 @@ class Adapter(Protocol):
     """
 
     def spec(self, structure: Mapping[str, Any]) -> ModelSpec:
-        """Return the spec ``structure`` describes, which no scenario changes."""
+        """Return the spec ``structure`` describes, which no scenario changes.
+
+        ``structure`` can hold each Structure parameter's value under its name.
+        """
         ...
 
     def inputs(self, spec: ModelSpec, scenario: Any) -> Mapping[str, Prescribed]:
@@ -227,6 +231,17 @@ class Adapter(Protocol):
 
     def parameters(self, spec: ModelSpec) -> ParameterSpace:
         """Return the parameters members of ``spec`` can vary."""
+        ...
+
+    def patches(self, spec: ModelSpec, template: Template, table: Any) -> list[Patch]:
+        """Return one patch per row of a table of members' values, by column name.
+
+        ``table`` is a mapping from column name to one value per member,
+        or a `pandas.DataFrame`, as the adapter takes it.
+
+        Raises `ValueError` naming the column for one the adapter does not take,
+        and naming the member for a value that needs its own spec.
+        """
         ...
 
 

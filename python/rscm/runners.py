@@ -1,0 +1,313 @@
+"""Run an adapter's model over a table of members and a set of scenarios.
+
+[run_ensemble][rscm.runners.run_ensemble] runs a fixed ensemble:
+it groups members by the values that choose the spec,
+compiles once per group, prepares each scenario once per group
+and runs every member on one thread pool.
+
+>>> result = rscm.run_ensemble(
+...     magicc7, structure, {"ssp245": emissions}, table, outputs, time_axis
+... )
+>>> result.to_xarray().sel(variable="Surface Air Temperature Change")
+
+[compile_scenarios][rscm.runners.compile_scenarios]
+and [member_patches][rscm.runners.member_patches] are its stages,
+for runners that drive a template themselves.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+from rscm.core import ParameterKind, Patch, PrescribedLayout, ThreadPool
+from rscm.core import run_ensemble as _run_ensemble
+from rscm.interop import _xarray
+
+if TYPE_CHECKING:
+    from collections.abc import Hashable, Sequence
+
+    import pandas as pd
+    import xarray as xr
+    from numpy.typing import NDArray
+
+    from rscm.core import ParameterSpace, Scenario, Template, TimeAxis
+    from rscm.spec import Adapter, ModelSpec
+
+    Table = Mapping[str, Any] | pd.DataFrame
+
+__all__ = [
+    "Compiled",
+    "EnsembleResult",
+    "compile_scenarios",
+    "member_patches",
+    "run_ensemble",
+]
+
+
+@dataclass(frozen=True)
+class Compiled:
+    """A spec compiled once, with each scenario prepared for its template."""
+
+    spec: ModelSpec
+    template: Template
+    scenarios: dict[str, Scenario]
+
+
+def compile_scenarios(
+    adapter: Adapter,
+    structure: Mapping[str, Any],
+    scenarios: Mapping[str, Any],
+    time_axis: TimeAxis,
+) -> Compiled:
+    """Build the spec of ``structure``, compile it and prepare every scenario.
+
+    The template takes the first scenario's layout,
+    so every scenario must give the same prescribed variables.
+
+    Raises
+    ------
+    ValueError
+        If there is no scenario,
+        or a scenario's data differs from the first one's layout, naming it.
+    """
+    if not scenarios:
+        msg = "run_ensemble needs at least one scenario"
+        raise ValueError(msg)
+    spec = adapter.spec(structure)
+    collections = {
+        name: spec.bind(adapter.inputs(spec, data), time_axis).collection()
+        for name, data in scenarios.items()
+    }
+    first = next(iter(collections.values()))
+    template = spec.compile(time_axis, PrescribedLayout.of(first))
+    prepared = {}
+    for name, collection in collections.items():
+        try:
+            prepared[name] = template.prepare(collection)
+        except ValueError as error:
+            msg = f"scenario {name!r}: {error}"
+            raise ValueError(msg) from error
+    return Compiled(spec, template, prepared)
+
+
+def member_patches(
+    adapter: Adapter, spec: ModelSpec, template: Template, table: Table
+) -> list[Patch]:
+    """Return one patch per row of ``table`` from the adapter's `patches`.
+
+    A table whose columns set nothing gives an empty patch per row.
+
+    Raises
+    ------
+    ValueError
+        As the adapter's `patches` does,
+        or if it returns another number of patches than the table has rows.
+    """
+    n = _rows(table)
+    patches = adapter.patches(spec, template, table)
+    if not patches and n:
+        return [Patch() for _ in range(n)]
+    if len(patches) != n:
+        msg = f"the adapter made {len(patches)} patches for {n} members"
+        raise ValueError(msg)
+    return patches
+
+
+@dataclass(frozen=True)
+class EnsembleResult:
+    """The named outputs of every member in every scenario of an ensemble."""
+
+    values: NDArray[np.float64]
+    """Values with axes (scenario, member, variable, time), NaN for a failed member."""
+    scenarios: list[str]
+    members: list[Hashable]
+    """Each member's label: the table's index, or 0 to n - 1 for a mapping."""
+    outputs: list[str]
+    units: list[str]
+    """The unit each output is stored in."""
+    time: NDArray[np.float64]
+    errors: list[tuple[str, Hashable, str]]
+    """Each failed member as ``(scenario, member, message)``, by label."""
+    groups: int
+    """How many specs were compiled, one per distinct set of Structure values."""
+
+    def to_xarray(self) -> xr.DataArray:
+        """Return the values as a `DataArray`, with a ``unit`` coordinate.
+
+        The dims are ``scenario``, ``member``, ``variable`` and ``time``,
+        and ``unit`` is on ``variable``.
+
+        Raises `ImportError` if xarray is not installed.
+        """
+        xr = _xarray()
+        return xr.DataArray(
+            self.values,
+            dims=("scenario", "member", "variable", "time"),
+            coords={
+                "scenario": self.scenarios,
+                "member": self.members,
+                "variable": self.outputs,
+                "unit": ("variable", self.units),
+                "time": self.time,
+            },
+        )
+
+
+def run_ensemble(  # noqa: PLR0913
+    adapter: Adapter,
+    structure: Mapping[str, Any],
+    scenarios: Mapping[str, Any],
+    members: Table,
+    outputs: Sequence[str],
+    time_axis: TimeAxis,
+    *,
+    n_threads: int | None = None,
+) -> EnsembleResult:
+    """Run every member of a table in every scenario, on one thread pool.
+
+    Members are grouped by the columns that choose the spec:
+    the Structure parameters of ``adapter.parameters`` and columns of text.
+    Each group's values are merged into ``structure`` by column name,
+    and the group's spec is compiled once for every scenario.
+    Every other column goes to ``adapter.patches``.
+
+    Parameters
+    ----------
+    adapter
+        The model's adapter.
+    structure
+        The keyword arguments of ``adapter.spec`` that no member changes.
+    scenarios
+        Each scenario's data, as ``adapter.inputs`` takes it, by name.
+    members
+        A mapping from column name to one value per member, or a `pandas.DataFrame`.
+    outputs
+        The variables to keep.
+    time_axis
+        The time axis every model runs on.
+    n_threads
+        Number of threads, or None for one per core.
+
+    Raises
+    ------
+    ValueError
+        Before running anything, if the table has no rows or columns differ in length,
+        a column is a Scenario parameter, naming it,
+        or as ``adapter.spec``, ``adapter.patches``
+        and [rscm.core.run_ensemble][] raise.
+    """
+    n = _rows(members)
+    if not n:
+        msg = "run_ensemble needs at least one member"
+        raise ValueError(msg)
+    space = adapter.parameters(adapter.spec(structure))
+    chooses = _structure_columns(space, members)
+    groups: dict[tuple[Any, ...], list[int]] = {}
+    for i, key in enumerate(zip(*(_column(members, c) for c in chooses))):
+        groups.setdefault(key, []).append(i)
+    if not chooses:
+        groups = {(): list(range(n))}
+    rest = [c for c in _names(members) if c not in chooses]
+
+    names = list(scenarios)
+    pool = ThreadPool(n_threads)
+    runs = []
+    for key, rows in groups.items():
+        compiled = compile_scenarios(
+            adapter, {**structure, **dict(zip(chooses, key))}, scenarios, time_axis
+        )
+        table = _take(members, rest, rows if len(groups) > 1 else None)
+        patches = member_patches(adapter, compiled.spec, compiled.template, table)
+        out = _run_ensemble(
+            compiled.template,
+            [compiled.scenarios[name] for name in names],
+            patches,
+            list(outputs),
+            pool=pool,
+        )
+        runs.append((rows, out))
+
+    _, first = runs[0]
+    values = np.full((len(names), n, *first.values.shape[2:]), np.nan)
+    labels = _labels(members, n)
+    errors = []
+    for rows, out in runs:
+        values[:, rows] = out.values
+        errors += [(s, rows[m], msg) for s, m, msg in out.errors]
+    return EnsembleResult(
+        values=values,
+        scenarios=names,
+        members=labels,
+        outputs=first.outputs,
+        units=first.units,
+        time=first.time,
+        errors=[(names[s], labels[m], msg) for s, m, msg in sorted(errors)],
+        groups=len(runs),
+    )
+
+
+def _structure_columns(space: ParameterSpace, table: Table) -> list[str]:
+    chooses = []
+    for name in _names(table):
+        parameter = space.get(name)
+        if parameter is not None and parameter.kind == ParameterKind.Scenario:
+            msg = (
+                f"{name!r} is a Scenario parameter, so pass its data as a scenario"
+                " rather than a column of members"
+            )
+            raise ValueError(msg)
+        column = _column(table, name)
+        if (parameter is not None and parameter.kind == ParameterKind.Structure) or (
+            parameter is None and all(isinstance(v, str) for v in column)
+        ):
+            chooses.append(name)
+    return chooses
+
+
+def _names(table: Table) -> list[str]:
+    frame: Any = table
+    return [str(c) for c in (frame.columns if hasattr(frame, "columns") else table)]
+
+
+def _column(table: Table, name: str) -> list[Any]:
+    column: Any = table[name]
+    return column.tolist() if hasattr(column, "tolist") else list(column)
+
+
+def _rows(table: Table) -> int:
+    frame: Any = table
+    if hasattr(frame, "columns"):
+        return len(frame.index)
+    lengths = {len(table[name]) for name in _names(table)}
+    if len(lengths) > 1:
+        msg = f"the table's columns differ in length: {sorted(lengths)}"
+        raise ValueError(msg)
+    return lengths.pop() if lengths else 0
+
+
+def _labels(table: Table, n: int) -> list[Hashable]:
+    frame: Any = table
+    return list(frame.index) if hasattr(frame, "columns") else list(range(n))
+
+
+def _take(table: Table, names: list[str], rows: list[int] | None) -> Table:
+    """Return the table's ``names`` columns, keeping only ``rows`` if given."""
+    frame: Any = table
+    if hasattr(frame, "columns"):
+        out = frame[names]
+        return out if rows is None else out.iloc[rows]
+    if rows is None:
+        return {name: table[name] for name in names}
+    out_rows: dict[str, Any] = {}
+    for name in names:
+        column: Any = table[name]
+        out_rows[name] = (
+            column[rows]
+            if isinstance(column, np.ndarray)
+            else [column[i] for i in rows]
+        )
+    return out_rows
