@@ -602,32 +602,20 @@ class Runner:
     so a proposal costs a patch and a run, with no model rebuilt.
     Each output is taken as its global mean for a grid variable, skipping NaN values.
 
-    It takes a template, a scenario it prepared and a parameter space,
-    or an adapter, a structure, one scenario's inputs and a time axis,
-    which it stages as [rscm.run_one][rscm.runners.run_one] does.
+    It takes one of two forms:
 
-    Parameters
-    ----------
-    template
-        The compiled template to run members of.
-    scenario
-        Prescribed data prepared by `template`.
-    space
-        The parameters members can vary.
-    adapter
-        The adapter whose spec, inputs and parameters to stage.
-    structure
-        What `adapter.spec` takes.
-    inputs
-        What `adapter.inputs` takes for one scenario.
-    time_axis
-        The time axis to compile and prepare on.
-    parameters
-        Names in `space` of the Value parameters to vary, in parameter vector order.
-    outputs
-        Names of variables the template stores to compare with observations.
-    n_threads
-        Threads to run each batch on, or one per core for None.
+    - `Runner(template, scenario, space, ...)`: a compiled `template`,
+      a `scenario` it prepared and the parameter `space` members can vary.
+    - `Runner(adapter, structure, inputs, time_axis, ...)`: an adapter,
+      the `structure` its `spec` takes, one scenario's `inputs` and the time axis,
+      which it stages as [rscm.run_one][rscm.runners.run_one] does.
+
+    Both take the same keyword arguments:
+
+    - `parameters`: names in the space of the Value parameters to vary,
+      in parameter vector order.
+    - `outputs`: names of variables the template stores to compare with observations.
+    - `n_threads`: threads to run each batch on, or one per core for None.
 
     Raises
     ------
