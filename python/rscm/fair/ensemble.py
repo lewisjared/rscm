@@ -2,23 +2,26 @@
 
 from __future__ import annotations
 
+import functools
+import pickle
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import pandas as pd
 
 from rscm import names
-from rscm.core import ThreadPool
-from rscm.fair import naming
-from rscm.fair.config import emission_drivers, is_ghg, species_outputs
-from rscm.fair.run import _on_timebounds, _setup_model
+from rscm.fair import adapter, naming
+from rscm.fair.config import _nonzero, _value, emission_drivers, is_ghg, species_outputs
+from rscm.fair.run import _on_timebounds, model_spec
 from rscm.fair.validation import (
     check_config,
     check_inputs,
     check_prescribed_scales,
     check_timebounds,
 )
-from rscm.spec import run_all
+from rscm.runners import run_ensemble as _run_members
 from rscm.validation import IssueKind, Validator
 
 if TYPE_CHECKING:
@@ -27,8 +30,10 @@ if TYPE_CHECKING:
     import xarray as xr
     from numpy.typing import ArrayLike, NDArray
 
-    from rscm.core import TimeAxis, TimeseriesCollection
+    from rscm.core import TimeAxis
     from rscm.fair.config import FairConfig, Species
+    from rscm.runners import EnsembleResult
+    from rscm.spec import ModelSpec
 
     Inputs = Mapping[str, tuple[ArrayLike, str]]
 
@@ -48,16 +53,108 @@ SCALAR_ATTRIBUTES = {
 
 
 def _values(
-    outputs: TimeseriesCollection, variable: str, inputs: Inputs, n_bounds: int
+    result: EnsembleResult,
+    scenario: int,
+    inputs: Inputs,
+    n_bounds: int,
+    variable: str,
 ) -> NDArray[np.float64]:
-    """Values of a variable on the timebounds, from the inputs if nothing reads it."""
-    series = outputs.get_timeseries_by_name(variable)
-    if series is not None:
-        return np.asarray(series.values())
+    """Return a variable by timebound and member, from the inputs if unread."""
+    if variable in result.outputs:
+        return result.values[scenario, :, result.outputs.index(variable)].T
     if variable in inputs:
-        return _on_timebounds(variable, inputs[variable][0], n_bounds)
+        return _on_timebounds(variable, inputs[variable][0], n_bounds)[:, np.newaxis]
     msg = f"The model has no {variable!r}"
     raise KeyError(msg)
+
+
+def _structure_key(config: FairConfig) -> bytes:
+    """Return the configuration with every calibration column blanked out.
+
+    A coefficient in `adapter.DRIVER_COEFFICIENTS` keeps whether it is nonzero,
+    because that chooses a component's inputs.
+    """
+    blank = {
+        **config,
+        "climate": {
+            k: np.asarray(v, dtype=np.float64).tolist() if np.ndim(v) else v
+            for k, v in config["climate"].items()
+        },
+        "species_configs": dict(config["species_configs"]),
+        "species": [dict(s) for s in config["species"]],
+    }
+    for column, (get, put) in adapter._columns(config):
+        driver = column.split("[", 1)[0] in adapter.DRIVER_COEFFICIENTS
+        put(blank, float(_nonzero(get(config))) if driver else 0.0)
+    return pickle.dumps(blank)
+
+
+def _row(config: FairConfig) -> dict[str, float]:
+    """Return the configuration's value of each calibration column."""
+    return {
+        column: _value(get(config)) for column, (get, _) in adapter._columns(config)
+    }
+
+
+def _stored(spec: ModelSpec) -> set[str]:
+    """Every variable a model of the spec stores."""
+    return {
+        definition.name
+        for component in spec.components.values()
+        for definition in component.build().definitions()
+    }
+
+
+@dataclass(frozen=True)
+class _Group:
+    """Configurations that share a structure, by position, with their layout."""
+
+    positions: list[int]
+    config: FairConfig
+    species_series: list[tuple[str, int, str]]
+    """Each species attribute as (attribute, species index, variable)."""
+    emission_series: list[tuple[int, list[str]]]
+    """Each species index with the variables summing to its emissions."""
+
+
+def _fill(
+    data: dict[str, NDArray[np.float64]],
+    group: _Group,
+    result: EnsembleResult,
+    scenarios: Mapping[str, Inputs],
+    timestep: float,
+) -> None:
+    """Copy a group's results into FaIR's arrays."""
+    js = group.positions
+    n_bounds, *_, n_layers = data["temperature"].shape
+    position = {scenario: i for i, scenario in enumerate(scenarios)}
+    # The gas cycle accumulates greenhouse gas emissions.
+    accumulated = [
+        k for k, _ in group.emission_series if not is_ghg(group.config["species"][k])
+    ]
+    for local, scenario in enumerate(result.scenarios):
+        i = position[scenario]
+        values = functools.partial(
+            _values, result, local, scenarios[scenario], n_bounds
+        )
+        for layer in range(n_layers):
+            data["temperature"][:, i, js, layer] = values(
+                naming.layer_temperature(layer)
+            )
+        for attribute, variable in SCALAR_ATTRIBUTES.items():
+            data[attribute][:, i, js] = values(variable)
+        for attribute, k, variable in group.species_series:
+            data[attribute][:, i, js, k] = values(variable)
+        for k, variables in group.emission_series:
+            parts = np.broadcast_arrays(*(values(v)[:-1] for v in variables))
+            data["emissions"][:, i, js, k] = np.sum(parts, axis=0)
+        for k in accumulated:
+            # FaIR starts from its initial cumulative emissions, which from_fair
+            # requires to be 0.
+            cumulative = np.zeros((n_bounds, len(js)))
+            emissions = data["emissions"][:, i, js, k]
+            cumulative[1:] = np.cumsum(emissions, axis=0) * timestep
+            data["cumulative_emissions"][:, i, js, k] = cumulative
 
 
 def _emissions(config: FairConfig, s: Species) -> list[str] | None:
@@ -160,8 +257,9 @@ def run_ensemble(
 
     The configurations must share their species, in the same order, and layers.
     `scenarios` maps each scenario to its inputs, see `rscm.fair.setup_model`.
-    The configurations of each scenario run in parallel on ``n_threads`` threads,
-    or one per core.
+    Configurations that differ only in fair-calibrate's columns share one model,
+    compiled once and run through `rscm.run_ensemble`
+    on ``n_threads`` threads, or one per core.
     Every configuration and scenario is validated before the first run.
     The dataset has FaIR's `temperature`, `emissions`, `concentration`, `forcing`,
     `forcing_sum`, `airborne_emissions`, `cumulative_emissions`,
@@ -209,64 +307,75 @@ def run_ensemble(
 
     # FaIR has zero airborne emissions of the species without a gas cycle.
     data["airborne_emissions"][..., [not is_ghg(s) for s in first["species"]]] = 0.0
-    n_bounds = len(bounds)
     timestep = bounds[1] - bounds[0]
     index = {s: k for k, s in enumerate(species)}
-    species_series = {}
-    emission_series = {}
-    accumulated = {}
-    for name in config_names:
-        config = configs[name]
-        species_series[name] = [
-            (attribute, index[s], variable)
-            for attribute, variables in species_outputs(config).items()
-            for s, variable in variables.items()
-        ]
-        emission_series[name] = [
-            (index[s["name"]], found)
-            for s in config["species"]
-            if (found := _emissions(config, s)) is not None
-        ]
-        # The gas cycle accumulates greenhouse gas emissions.
-        accumulated[name] = [
-            k for k, _ in emission_series[name] if not is_ghg(config["species"][k])
-        ]
+    groups: dict[Hashable, list[int]] = {}
+    for j, name in enumerate(config_names):
+        groups.setdefault(_structure_key(configs[name]), []).append(j)
+    # A compiled model takes scenarios with the same variables and units.
+    layouts: dict[Hashable, list[str]] = {}
+    for scenario, inputs in scenarios.items():
+        layout = tuple(sorted((v, unit) for v, (_, unit) in inputs.items()))
+        layouts.setdefault(layout, []).append(scenario)
 
-    pool = ThreadPool(n_threads) if n_threads is not None else None
-    for i, inputs in enumerate(scenarios.values()):
-        setups = (
-            _setup_model(
-                configs[name],
-                inputs,
-                time_axis,
-                scale_prescribed_forcing=scale_prescribed_forcing,
-            )
-            for name in config_names
+    runs = []
+    for js in groups.values():
+        config = configs[config_names[js[0]]]
+        group = _Group(
+            js,
+            config,
+            [
+                (attribute, index[s], variable)
+                for attribute, variables in species_outputs(config).items()
+                for s, variable in variables.items()
+            ],
+            [
+                (index[s["name"]], found)
+                for s in config["species"]
+                if (found := _emissions(config, s)) is not None
+            ],
         )
-        models = run_all(setups, pool=pool)
-        for j, (name, model) in enumerate(zip(config_names, models, strict=True)):
-            outputs = model.timeseries()
-            for layer in range(n_layers):
-                data["temperature"][:, i, j, layer] = _values(
-                    outputs, naming.layer_temperature(layer), inputs, n_bounds
-                )
-            for attribute, variable in SCALAR_ATTRIBUTES.items():
-                data[attribute][:, i, j] = _values(outputs, variable, inputs, n_bounds)
-            for attribute, k, variable in species_series[name]:
-                data[attribute][:, i, j, k] = _values(
-                    outputs, variable, inputs, n_bounds
-                )
-            for k, variables in emission_series[name]:
-                data["emissions"][:, i, j, k] = np.sum(
-                    [_values(outputs, v, inputs, n_bounds)[:-1] for v in variables],
-                    axis=0,
-                )
-            for k in accumulated[name]:
-                # FaIR starts from its initial cumulative emissions, which from_fair
-                # requires to be 0.
-                cumulative = data["cumulative_emissions"][:, i, j, k]
-                cumulative[0] = 0.0
-                cumulative[1:] = np.cumsum(data["emissions"][:, i, j, k]) * timestep
+        wanted = [
+            *(naming.layer_temperature(layer) for layer in range(n_layers)),
+            *SCALAR_ATTRIBUTES.values(),
+            *(variable for _, _, variable in group.species_series),
+            *(v for _, variables in group.emission_series for v in variables),
+        ]
+        stored = _stored(
+            model_spec(config, scale_prescribed_forcing=scale_prescribed_forcing)
+        )
+        table = pd.DataFrame(
+            [_row(configs[config_names[j]]) for j in js],
+            index=pd.Index([config_names[j] for j in js], tupleize_cols=False),
+        )
+        structure = {
+            "config": config,
+            "time_axis": time_axis,
+            "scale_prescribed_forcing": scale_prescribed_forcing,
+        }
+        for subset in layouts.values():
+            result = _run_members(
+                adapter,
+                structure,
+                {scenario: scenarios[scenario] for scenario in subset},
+                table,
+                [v for v in dict.fromkeys(wanted) if v in stored],
+                time_axis,
+                n_threads=n_threads,
+            )
+            runs.append((group, result))
+
+    failed = [error for _, result in runs for error in result.errors]
+    if failed:
+        scenario, member, message = failed[0]
+        msg = (
+            f"{len(failed)} of {len(scenarios) * len(config_names)} members "
+            f"failed to run. Scenario {scenario!r}, configuration {member!r}: {message}"
+        )
+        raise RuntimeError(msg)
+
+    for group, result in runs:
+        _fill(data, group, result, scenarios, timestep)
 
     return xr.Dataset(
         {name: (dims[name], array) for name, array in data.items()}, coords=coords
