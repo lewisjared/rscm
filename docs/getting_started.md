@@ -88,7 +88,7 @@ RSCM ships with pre-built components for common climate modelling tasks:
 | `FourBoxOceanHeatUptakeBuilder` | `rscm.components` | Example four-box disaggregation of scalar forcing |
 
 `rscm.magicc` reimplements MAGICC7's modules,
-and `rscm.magicc.emissions_driven` and `rscm.magicc.concentration_driven` build the full chain.
+and the specs of `rscm.magicc.emissions_driven` and `rscm.magicc.concentration_driven` couple the full chain.
 See [MAGICC Runs](magicc_runs.md) to run it, and the [MAGICC module specs](modules/README.md) for each module.
 `rscm.fair` ports FaIR v2.2.5, see [FaIR Runs](fair_runs.md).
 

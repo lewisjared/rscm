@@ -154,7 +154,8 @@ model = rscm.run_one(adapter, structure, inputs, time_axis)
 ```
 
 `from_inputs(inputs, time_axis)` goes the other way,
-so `from_inputs(inputs, time_axis).to_dataframe()` shows the inputs that `full.translate_inputs` or `from_fair` translated.
+so `from_inputs(inputs, time_axis).to_dataframe()` shows the inputs
+that `full.translate_inputs` or `from_fair` translated.
 The inputs carry only values and units.
 `from_inputs` takes `interpolation_strategy` and `grid_weights` as `from_dataframe` does,
 and otherwise reads every series as linear on its grid's default weights.
@@ -164,7 +165,8 @@ FaIR's are `Previous`, so pass `interpolation_strategy=InterpolationStrategy.Pre
 to see FaIR inputs as `from_fair` does.
 MAGICC's are linear, with `rscm.magicc.prescribed.area_fractions()` as four-box weights.
 `to_inputs` keeps each series' unit, so the DataFrame must use the units the model's components declare.
-`magicc7.inputs` and `full.translate_inputs` take their emissions keyed by species and sector, such as `CO2|Fossil`,
+`magicc7.inputs` and `full.translate_inputs` take their emissions keyed by species and sector,
+such as `CO2|Fossil`,
 so a scenario of MAGICC emissions goes to `rscm.run_one` as it is rather than through `to_inputs`.
 
 ## Calibration targets

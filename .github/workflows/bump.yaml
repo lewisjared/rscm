@@ -61,10 +61,3 @@ jobs:
 
           # Pushes made with GITHUB_TOKEN don't trigger workflows, so start the release explicitly.
           gh workflow run release.yaml --ref "$(git describe --tags --exact-match)"
-
-# Bump to alpha (so that future commits do not have the same
-# version as the tagged commit)
-#          BASE_VERSION=`poetry version -s`
-#          NEW_VERSION=`poetry version -s prerelease`
-#          echo "Bumping version $BASE_VERSION > $NEW_VERSION"
-#          git commit -a -m "bump(pre-release): version $BASE_VERSION > $NEW_VERSION"

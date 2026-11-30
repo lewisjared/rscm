@@ -160,10 +160,10 @@ from rscm.spec import collection
 spec = adapter.spec(
     {"config": config, "time_axis": time_axis, "scale_prescribed_forcing": True}
 )
-data = collection(adapter.inputs(spec, inputs))
-template = spec.compile(time_axis, PrescribedLayout.of(data))
-scenario = template.prepare(data)
-table = pd.read_csv("calibrated_constrained_parameters.csv", index_col=0)
+prescribed = collection(adapter.inputs(spec, inputs))
+template = spec.compile(time_axis, PrescribedLayout.of(prescribed))
+scenario = template.prepare(prescribed)
+table = pd.read_csv(f"{data}/calibration/calibrated_constrained_parameters.csv", index_col=0)
 models = [template.instantiate(scenario, p) for p in adapter.patches(spec, template, table)]
 ```
 

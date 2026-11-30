@@ -223,7 +223,7 @@ A list key, such as `slr_expansion_params`, gives one parameter per element, nam
 
 `magicc7.spec` and `magicc7.inputs` check the configuration, emissions and input files
 before anything is built.
-They collect every problem and raises them together as one `rscm.validation.InputValidationError`,
+They collect every problem and raise them together as one `rscm.validation.InputValidationError`,
 a `ValueError` whose `issues` name the kind, location and reason of each.
 Its `exit_code` follows BSD `sysexits.h`, from the first issue:
 

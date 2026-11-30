@@ -527,7 +527,7 @@
   `rscm.spec.run_all` builds and runs many setups in parallel, from any model.
   `rscm.fair.run_ensemble` runs the configurations of each scenario in parallel.
   `ModelBuilder.prescribed_inputs` lists every input no component produces and whether it is supplied.
-  See [Model Specs and Setups](key_concepts.md#model-specs-and-setups). ([#215](https://github.com/lewisjared/rscm/pull/215))
+  See [Model Specs and Setups](key_concepts.md#model-specs). ([#215](https://github.com/lewisjared/rscm/pull/215))
 
 ### Bug Fixes
 

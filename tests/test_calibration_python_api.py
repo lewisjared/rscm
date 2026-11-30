@@ -589,7 +589,7 @@ class TestPointEstimator:
         assert np.isfinite(best_log_likelihood)
 
 
-class TestModelRunner:
+class TestFunctionRunner:
     """Test FunctionRunner Python wrapper."""
 
     def test_creation(self):

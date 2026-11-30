@@ -28,7 +28,7 @@ dependencies = [
 [project.urls]
 Homepage = "https://github.com/lewisjared/rscm"
 Repository = "https://github.com/lewisjared/rscm"
-Documentation = "https://lewisjared.github.io/rscm/"
+Documentation = "https://rscm.readthedocs.io/en/latest/"
 
 [project.optional-dependencies]
 fair = [
@@ -156,12 +156,6 @@ docstring-code-format = true
 ]
 "scripts/*" = [
     "S101", # S101 Use of `assert` detected
-]
-"tests/integration/test_compilation.py" = [
-    "S603", # `subprocess` call: check for execution of untrusted input
-]
-"tests/test-data/*" = [
-    "I001", # different first-party in generated files
 ]
 
 [tool.ruff.lint.isort]

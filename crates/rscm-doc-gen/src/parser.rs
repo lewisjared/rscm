@@ -2,7 +2,7 @@
 
 use crate::extractor::{extract_description, extract_doc_comments};
 use crate::schema::{ComponentDocMetadata, DeclaredVariable, ParameterMetadata};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use syn::parse::{ParseStream, Parser};
@@ -154,8 +154,13 @@ fn parse_component_struct(
 
     // Parse struct fields and resolve parameter structs
     if let Fields::Named(fields) = &item.fields {
+        // A component can hold its parameters twice (as given and normalised), so each type expands once
+        let mut expanded = HashSet::new();
         for field in &fields.named {
             let field_type = type_to_string(&field.ty);
+            if !expanded.insert(field_type.clone()) {
+                continue;
+            }
 
             // A *Parameters field in the same crate expands into the parameter table
             if let Some(params_struct) = index.get(&(crate_name.to_string(), field_type)) {
@@ -371,6 +376,27 @@ mod tests {
         assert_eq!(vars[0].grid, "scalar");
         assert_eq!(vars[1].description, "Total \"effective\" lifetime");
         assert_eq!(vars[2].grid, "four_box");
+    }
+
+    #[test]
+    fn test_parameters_struct_held_twice_expands_once() {
+        let syntax: syn::File = syn::parse_quote! {
+            pub struct FooParameters {
+                /// Rate
+                rate: f64,
+            }
+
+            #[derive(ComponentMetadata)]
+            pub struct Foo {
+                given: FooParameters,
+                parameters: FooParameters,
+            }
+        };
+        let mut index = StructIndex::new();
+        index_structs("rscm-test", &syntax, &mut index);
+        let components = parse_file("rscm-test", Path::new("foo.rs"), &syntax, &index).unwrap();
+        let names: Vec<_> = components[0].parameters.iter().map(|p| &p.name).collect();
+        assert_eq!(names, ["rate"]);
     }
 
     #[test]

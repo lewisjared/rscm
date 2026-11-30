@@ -277,7 +277,8 @@ builder.with_lag_for("Surface Air Temperature Change", "LinearForcing[Ozone]")
 ```
 
 Two components with one label fail `build()`.
-A schema aggregate is labelled with its name, so `with_lag_for(contributor, aggregate)` lags its read of one contributor.
+A schema aggregate is labelled with its name,
+so `with_lag_for(contributor, aggregate)` lags its read of one contributor.
 A `ModelSpec` labels each component with its key in `components`,
 and `Lag(variable, into=[labels])` lags those components, or every consumer when `into` is empty.
 
@@ -285,7 +286,7 @@ A loop that no lag breaks fails `build()` with an error that lists the component
 and the `with_lag_for` calls that would break it.
 Edges into a component that holds its own state come first.
 The builder never chooses a lag itself.
-Packaged models carry their lags in their setups,
+Packaged models carry their lags in their specs,
 such as `rscm.magicc.model.LAGS` and `rscm.fair.lags(config)`.
 
 ### Model Execution
@@ -293,7 +294,8 @@ such as `rscm.magicc.model.LAGS` and `rscm.fair.lags(config)`.
 Each step runs from `t_current` (index N) to `t_next` (index N+1).
 Within a step the model solves every producer before its consumers,
 using a topological sort of the graph.
-`build()` resolves this order, with each read's source and every unit and grid conversion, once into a step plan.
+`build()` resolves this order, with each read's source and every unit and grid conversion,
+once into a step plan.
 The model steps the plan, `coupling()` reports it and `Model::plan()` returns it in Rust.
 Restoring or branching a record builds the model again, so it resolves the plan the same way.
 Each component reads its inputs with `get()`.
@@ -473,8 +475,8 @@ Grid variables have their own methods:
   with one value per region in grid order.
 
 An initial value is in the unit the model stores the variable in.
-`with_initial_values()` also takes a `(value, unit)` pair and `with_initial_grid_values()` a `([values], unit)` pair,
-which the builder converts into that unit.
+`with_initial_values()` also takes a `(value, unit)` pair
+and `with_initial_grid_values()` a `([values], unit)` pair, which the builder converts into that unit.
 
 See [Gridded Prescribed Data and Initial Values](grids.md#gridded-prescribed-data-and-initial-values)
 for examples.

@@ -110,6 +110,7 @@ sync-katex:  ## Sync katex-header.html to all crates
 	cp assets/katex-header.html crates/rscm-components/katex-header.html
 	cp assets/katex-header.html crates/rscm-two-layer/katex-header.html
 	cp assets/katex-header.html crates/rscm-magicc/katex-header.html
+	cp assets/katex-header.html crates/rscm-fair/katex-header.html
 
 .PHONY: docs-rust
 docs-rust:  ## Build Rust documentation
