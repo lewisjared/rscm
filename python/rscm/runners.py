@@ -13,6 +13,8 @@ and runs every member on one thread pool.
 [compile_scenarios][rscm.runners.compile_scenarios]
 and [member_patches][rscm.runners.member_patches] are its stages,
 for runners that drive a template themselves.
+[run_one][rscm.runners.run_one] runs one member through the same stages
+and returns the model to inspect.
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ if TYPE_CHECKING:
     import xarray as xr
     from numpy.typing import NDArray
 
-    from rscm.core import ParameterSpace, Scenario, Template, TimeAxis
+    from rscm.core import Model, ParameterSpace, Scenario, Template, TimeAxis
     from rscm.spec import Adapter, ModelSpec
 
     Table = Mapping[str, Any] | pd.DataFrame
@@ -45,6 +47,7 @@ __all__ = [
     "compile_scenarios",
     "member_patches",
     "run_ensemble",
+    "run_one",
 ]
 
 
@@ -252,6 +255,58 @@ def run_ensemble(  # noqa: PLR0913
         time=first.time,
         errors=[(names[s], labels[m], msg) for s, m, msg in sorted(errors)],
         groups=len(runs),
+    )
+
+
+def run_one(
+    adapter: Adapter,
+    structure: Mapping[str, Any],
+    inputs: Any,
+    time_axis: TimeAxis,
+    *,
+    parameters: Mapping[str, Any] | None = None,
+) -> Model:
+    """Run one member and return the model.
+
+    ``parameters`` is one row of the table `run_ensemble` takes, by column name.
+    Its columns that choose the spec are merged into ``structure``,
+    and the others go to ``adapter.patches``.
+
+    Raises
+    ------
+    ValueError
+        Naming a Scenario parameter, or as ``adapter.spec`` and ``adapter.patches`` do.
+    """
+    import pandas as pd  # noqa: PLC0415
+
+    table = {name: [value] for name, value in (parameters or {}).items()}
+    structural: list[str] = []
+    if table:
+        space = adapter.parameters(adapter.spec(structure))
+        chooses = _structure_columns(space, table)
+        structure = {**structure, **{name: table[name][0] for name in chooses}}
+        structural = [name for name in chooses if name in space]
+    spec, template, scenario, _ = _compile_one(adapter, structure, inputs, time_axis)
+    rest = [name for name in table if name not in structural]
+    patch = Patch()
+    if rest:
+        frame = pd.DataFrame(_take(table, rest, None))
+        (patch,) = member_patches(adapter, spec, template, frame)
+    model = template.instantiate(scenario, patch)
+    model.run()
+    return model
+
+
+def _compile_one(
+    adapter: Adapter, structure: Mapping[str, Any], inputs: Any, time_axis: TimeAxis
+) -> tuple[ModelSpec, Template, Scenario, ParameterSpace]:
+    """Compile the spec of ``structure`` and prepare one scenario's inputs."""
+    compiled = compile_scenarios(adapter, structure, {"scenario": inputs}, time_axis)
+    return (
+        compiled.spec,
+        compiled.template,
+        compiled.scenarios["scenario"],
+        adapter.parameters(compiled.spec),
     )
 
 

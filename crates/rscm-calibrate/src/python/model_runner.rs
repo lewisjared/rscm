@@ -340,19 +340,39 @@ pub struct PyRunner(Arc<TemplateRunner>);
 
 #[pymethods]
 impl PyRunner {
+    /// Take `(template, scenario, space)`, or `(adapter, structure, inputs, time_axis)`
+    /// staged as `rscm.run_one` stages them.
     #[new]
-    #[pyo3(signature = (template, scenario, space, *, parameters, outputs, n_threads = None))]
+    #[pyo3(signature = (template, scenario, space, time_axis = None, *, parameters, outputs, n_threads = None))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
-        template: PyRef<'_, PyTemplate>,
-        scenario: PyRef<'_, PyScenario>,
-        space: PyRef<'_, PyParameterSpace>,
+        template: Bound<'_, PyAny>,
+        scenario: Bound<'_, PyAny>,
+        space: Bound<'_, PyAny>,
+        time_axis: Option<Bound<'_, PyAny>>,
         parameters: Vec<String>,
         outputs: Vec<String>,
         n_threads: Option<usize>,
     ) -> PyResult<Self> {
+        let (template, scenario, space) = match time_axis {
+            None => (template, scenario, space),
+            Some(time_axis) => {
+                let staged = py
+                    .import("rscm.runners")?
+                    .getattr("_compile_one")?
+                    .call1((template, scenario, space, time_axis))?;
+                (
+                    staged.get_item(1)?,
+                    staged.get_item(2)?,
+                    staged.get_item(3)?,
+                )
+            }
+        };
+        let template = template.extract::<PyRef<'_, PyTemplate>>()?.0.clone();
+        let scenario = scenario.extract::<PyRef<'_, PyScenario>>()?.0.clone();
+        let space = space.extract::<PyRef<'_, PyParameterSpace>>()?.0.clone();
         let pool = resolve_pool(n_threads, None)?;
-        let (template, scenario, space) = (template.0.clone(), scenario.0.clone(), space.0.clone());
         // Released because checking the outputs starts pool workers, which take the GIL.
         py.detach(|| TemplateRunner::new(template, scenario, space, parameters, outputs, pool))
             .map(|runner| Self(Arc::new(runner)))

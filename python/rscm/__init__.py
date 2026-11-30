@@ -7,8 +7,9 @@ and the MAGICC component builders are in [rscm.magicc][].
 
 Submodules load on first attribute access,
 so `rscm.core.TimeAxis` works after a bare `import rscm`.
-[rscm.Adapter][rscm.spec.Adapter] is the interface ensemble runners call,
-and [rscm.run_ensemble][rscm.runners.run_ensemble] runs a fixed ensemble through one.
+[rscm.Adapter][rscm.spec.Adapter] is the interface ensemble runners call.
+[rscm.run_ensemble][rscm.runners.run_ensemble] runs a fixed ensemble through one
+and [rscm.run_one][rscm.runners.run_one] runs one member.
 """
 
 import importlib
@@ -53,6 +54,7 @@ _ATTRIBUTES = {
     "Adapter": "spec",
     "EnsembleResult": "runners",
     "run_ensemble": "runners",
+    "run_one": "runners",
 }
 
 
