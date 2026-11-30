@@ -10,7 +10,7 @@ It reproduces FaIR's default methods to a relative tolerance of 1e-9:
 Variables use RSCM names (see `rscm.fair.naming`) and keep FaIR's units.
 FaIR's emissions are on timepoints, one per step.
 Its concentrations, forcing and temperatures are on timebounds, one more than the steps.
-`setup_model` and `run_ensemble` take a time axis with a step starting at each timebound,
+`rscm.run_one`, `rscm.run_ensemble` and `rscm.fair.run_ensemble` take a time axis with a step starting at each timebound,
 `TimeAxis.from_values(timebounds)`.
 
 ## Components
@@ -54,11 +54,14 @@ Download the full posterior from Zenodo to run other members.
 `read_calibration` reads the species CSV and the posterior CSV, as FaIR's `override_defaults` does,
 and returns one configuration per member.
 Emissions come from the timepoints file, and prescribed concentrations and forcing from the timebounds file.
+`rscm.fair.adapter` is FaIR's adapter, and `rscm.run_one` runs one configuration through it.
 
 ```python
 import pandas as pd
+
+import rscm
 from rscm.core import TimeAxis
-from rscm.fair import naming, read_calibration, setup_model
+from rscm.fair import adapter, naming, read_calibration
 
 data = "tests/regression/data/fair"
 configs = read_calibration(
@@ -80,7 +83,8 @@ for entry in config["species"]:
         inputs[name] = (frame[f"{mode}|{entry['name']}"].to_numpy(), unit)
 
 time_axis = TimeAxis.from_values(timebounds.index.to_numpy(dtype=float))
-model = setup_model(config, inputs, time_axis).run()
+structure = {"config": config, "time_axis": time_axis}
+model = rscm.run_one(adapter, structure, inputs, time_axis)
 temperature = model.timeseries().get_timeseries_by_name("Surface Air Temperature Change")
 print(f"{temperature.values()[-1]:.2f} K in 2024")
 ```
@@ -90,10 +94,12 @@ print(f"{temperature.values()[-1]:.2f} K in 2024")
 ```
 
 This matches FaIR's `temperature|0` column in the same file to within 1e-14 K.
+`structure` holds the configuration and the time axis.
+It must hold `time_axis`, although `run_one` takes the time axis as an argument too.
 
 fair-calibrate scales prescribed forcing by its `forcing_scale` outside FaIR.
 The forcing in these files is already scaled.
-Pass `scale_prescribed_forcing=True` to `setup_model` to apply the scale to unscaled forcing,
+Set `"scale_prescribed_forcing": True` in the structure to apply the scale to unscaled forcing,
 such as fair-calibrate's own input files.
 The inputs stay unscaled.
 `ForcingAggregation` multiplies each prescribed agent's input by the agent's `scale`,
@@ -101,7 +107,7 @@ so members that differ only in `forcing_scale` share one scenario.
 
 ## Ensembles
 
-`run_ensemble` runs every configuration on every scenario and returns an `xarray.Dataset` in FaIR's layout,
+`rscm.fair.run_ensemble` runs every configuration on every scenario and returns an `xarray.Dataset` in FaIR's layout,
 with `timebounds`, `timepoints`, `scenario`, `config`, `specie` and `layer` dimensions:
 
 ```python
@@ -116,16 +122,27 @@ The members of each scenario run in parallel, on `n_threads` threads or one per 
 and each member starts running while the next is set up.
 It needs xarray, from the `fair` extra (`pip install 'rscm[fair]'`).
 
-`rscm.spec.run_all` runs any iterable of setups in parallel and returns the models,
-for results in another layout.
-A generator lets each setup start running while the next is made:
+`rscm.run_ensemble` runs the rows of fair-calibrate's posterior CSV instead, for results in another layout.
+It compiles one model from the structure's configuration and patches each member's columns in:
 
 ```python
-from rscm.spec import run_all
-
-setups = (setup_model(c, inputs, time_axis) for c in configs.values())
-models = run_all(setups)
+table = pd.read_csv(f"{data}/calibration/calibrated_constrained_parameters.csv", index_col=0)
+result = rscm.run_ensemble(
+    adapter,
+    structure,
+    {"historical": inputs},
+    table,
+    ["Surface Air Temperature Change", "Effective Radiative Forcing"],
+    time_axis,
+)
+result.to_xarray().sel(scenario="historical", variable="Surface Air Temperature Change")
 ```
+
+`to_xarray()` returns a `DataArray` with `scenario`, `member`, `variable` and `time` dimensions,
+with the table's index as the members and a `unit` coordinate on `variable`.
+A member that fails holds NaN, and `result.errors` names its scenario, member and error.
+`rscm.run_one(adapter, structure, inputs, time_axis, parameters=table.loc[1939].to_dict())`
+runs one row and returns its model.
 
 ### Posterior members from one template
 
@@ -151,9 +168,11 @@ models = [template.instantiate(scenario, p) for p in adapter.patches(spec, templ
 `adapter.parameters` names each calibration column as fair-calibrate's CSV does,
 such as `ocean_heat_capacity[0]` or `aci_shape[Sulfur]`.
 Each sets every field and initial value the configuration copies it into.
-A member runs bitwise like `setup_model` on its own configuration.
+A member runs bitwise like `rscm.run_one` with its own configuration as the structure.
 A zero `erfari_radiative_efficiency` or `aci_shape` leaves its species out of the forcing,
 so `patches` raises if a member's is zero where the spec's is not, or the other way round.
+Such a member needs its own spec, and `rscm.run_one` and `rscm.run_ensemble` raise naming it.
+`rscm.fair.run_ensemble` takes each member's configuration, so it runs members with any zero pattern.
 
 ## Converting from FaIR
 
@@ -161,10 +180,10 @@ so `patches` raises if a member's is zero where the spec's is not, or the other 
 of one of its configs and scenarios:
 
 ```python
-from rscm.fair import from_fair, setup_model
+from rscm.fair import from_fair
 
 config, inputs, time_axis = from_fair(f, config="member", scenario="ssp245")
-model = setup_model(config, inputs, time_axis).run()
+model = rscm.run_one(adapter, {"config": config, "time_axis": time_axis}, inputs, time_axis)
 ```
 
 ## Inspecting a model before building
@@ -201,7 +220,7 @@ because the linear forcings share a type and the lags name the labels.
 
 ## Validation
 
-`setup_model`, `components`, `run_ensemble`, `read_calibration` and `from_fair`
+`adapter.spec`, `adapter.inputs`, `components`, `run_ensemble`, `read_calibration` and `from_fair`
 check the configuration and inputs before building a model.
 They collect every problem and raise one `rscm.validation.InputValidationError`,
 whose issues each name a kind and a location:

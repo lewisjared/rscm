@@ -25,10 +25,11 @@ It is also a testbed for modularising MAGICC and reimplementing it in Rust.
   * The upwelling-diffusion climate and sea level rise.
 * Emissions-driven and concentration-driven MAGICC models (`rscm.magicc.emissions_driven`,
   `rscm.magicc.concentration_driven`),
-  with `rscm.magicc.full.from_magicc7` to translate MAGICC7's configuration.
+  with the `rscm.magicc.magicc7` adapter to translate MAGICC7's configuration.
   They match MAGICC7 v7.5.3 on its SSP245 runs and on every member of its AR6 probabilistic ensemble.
 * A port of FaIR v2.2.5 (`rscm.fair`), with ensemble runs and conversion from a configured `fair.FAIR`.
-* Model specs and setups (`rscm.spec`) to inspect, compare and run many models in parallel.
+* Model specs (`rscm.spec`) to inspect and compare models, and runners that compile a model once
+  and run many members in parallel (`rscm.run_one`, `rscm.run_ensemble`, `rscm.calibrate.Runner`).
 * Run records (`Model.checkpoint`, `Model.restore`, `Model.branch`) to resume a run or branch from it.
 * Input validation (`rscm.validation`) that reports every problem in a run's inputs before it starts.
 * TOML model configuration (`rscm.config`) and shared variable names (`rscm.names`).

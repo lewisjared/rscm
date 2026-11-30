@@ -62,7 +62,8 @@ rscm/
 │       ├── component.py      # Python component base class
 │       ├── components.py     # Builders for rscm-components
 │       ├── names.py          # Shared variable names and unit tables
-│       ├── spec.py           # ModelSetup and run_all, shared by the model packages
+│       ├── spec.py           # ModelSpec, ModelSetup and the Adapter protocol
+│       ├── runners.py        # run_one and run_ensemble, shared by the adapters
 │       ├── validation.py     # InputValidationError and its issues
 │       ├── two_layer/        # Two-layer model namespace
 │       ├── magicc/           # MAGICC builders and models

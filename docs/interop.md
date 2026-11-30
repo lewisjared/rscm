@@ -10,7 +10,7 @@ so the code below works for MAGICC, FaIR, the two-layer model and models you bui
 | `from_dataframe(df)`             | a wide DataFrame                 | a `TimeseriesCollection`                 |
 | `to_xarray(timeseries)`          | a collection or a dict of series | an `xarray.Dataset`                      |
 | `from_xarray(ds)`                | a Dataset                        | a `TimeseriesCollection`                 |
-| `to_inputs(data, time_axis)`     | a DataFrame or a collection      | `(values, unit)` inputs of `setup_model` |
+| `to_inputs(data, time_axis)`     | a DataFrame or a collection      | `(values, unit)` inputs of `rscm.run_one` |
 | `from_inputs(inputs, time_axis)` | `(values, unit)` inputs          | a `TimeseriesCollection`                 |
 
 `TimeseriesCollection` has the first four as methods:
@@ -139,15 +139,18 @@ model = (
 )
 ```
 
-`rscm.magicc` and `rscm.fair` `setup_model` take `(values, unit)` pairs on the model's time axis instead.
+`rscm.fair.adapter.inputs` takes `(values, unit)` pairs on the model's time axis instead,
+and so do `rscm.run_one` and `rscm.run_ensemble` for each FaIR scenario.
 `to_inputs` interpolates each series onto `time_axis` and returns them in that form:
 
 ```python
-from rscm.fair import setup_model
+import rscm
+from rscm.fair import adapter
 from rscm.interop import from_inputs, to_inputs
 
 inputs = inputs | to_inputs(scenario, time_axis)
-model = setup_model(config, inputs, time_axis).run()
+structure = {"config": config, "time_axis": time_axis}
+model = rscm.run_one(adapter, structure, inputs, time_axis)
 ```
 
 `from_inputs(inputs, time_axis)` goes the other way,
@@ -155,13 +158,13 @@ so `from_inputs(inputs, time_axis).to_dataframe()` shows the inputs that `from_m
 The inputs carry only values and units.
 `from_inputs` takes `interpolation_strategy` and `grid_weights` as `from_dataframe` does,
 and otherwise reads every series as linear on its grid's default weights.
-`setup_model` builds its prescribed series with `from_inputs` too.
+The `inputs` of `rscm.fair.adapter` and `rscm.magicc.magicc7` build their prescribed series with `from_inputs` too.
 FaIR's are `Previous`, so pass `interpolation_strategy=InterpolationStrategy.Previous`
 to see FaIR inputs as `from_fair` does.
 MAGICC's are linear, with `rscm.magicc.prescribed.area_fractions()` as four-box weights.
 `to_inputs` keeps each series' unit, so the DataFrame must use the units the model's components declare.
-`from_magicc7` takes its emissions keyed by species and sector, such as `CO2|Fossil`,
-so a scenario of MAGICC emissions goes in as its `emissions` argument rather than through `to_inputs`.
+`magicc7.inputs` and `from_magicc7` take their emissions keyed by species and sector, such as `CO2|Fossil`,
+so a scenario of MAGICC emissions goes to `rscm.run_one` as it is rather than through `to_inputs`.
 
 ## Calibration targets
 
