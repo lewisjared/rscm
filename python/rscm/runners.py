@@ -280,21 +280,18 @@ def run_one(
     import pandas as pd  # noqa: PLC0415
 
     table = {name: [value] for name, value in (parameters or {}).items()}
-    chooses = (
-        _structure_columns(adapter.parameters(adapter.spec(structure)), table)
-        if table
-        else []
-    )
-    merged = {**structure, **{name: table[name][0] for name in chooses}}
-    spec, template, scenario, _ = _compile_one(adapter, merged, inputs, time_axis)
-    rest = [name for name in table if name not in chooses]
-    patch = (
-        member_patches(adapter, spec, template, pd.DataFrame(_take(table, rest, None)))[
-            0
-        ]
-        if rest
-        else Patch()
-    )
+    structural: list[str] = []
+    if table:
+        space = adapter.parameters(adapter.spec(structure))
+        chooses = _structure_columns(space, table)
+        structure = {**structure, **{name: table[name][0] for name in chooses}}
+        structural = [name for name in chooses if name in space]
+    spec, template, scenario, _ = _compile_one(adapter, structure, inputs, time_axis)
+    rest = [name for name in table if name not in structural]
+    patch = Patch()
+    if rest:
+        frame = pd.DataFrame(_take(table, rest, None))
+        (patch,) = member_patches(adapter, spec, template, frame)
     model = template.instantiate(scenario, patch)
     model.run()
     return model
