@@ -18,7 +18,8 @@ A component that implements `definitions()` by hand, because its parameters deci
 derives `ComponentMetadata` instead of `ComponentIO`.
 It takes the same `#[component(...)]` attribute, and its page describes the variables
 from its `# Inputs` and `# Outputs` sections rather than tabulating them.
-The FaIR components, `HalocarbonChemistry`, `OzoneForcing` and the MAGICC7 `ForcingAggregation` work this way.
+The FaIR components, `HalocarbonChemistry`, `OzoneForcing`, `NitrateCloudForcing`
+and the MAGICC7 `ForcingAggregation` work this way.
 
 Components of `rscm-magicc` and `rscm-fair` reuse names (both have a `GHGForcing`),
 so their pages are `magicc-<name>.md` and `fair-<name>.md` and their titles name the model they port.

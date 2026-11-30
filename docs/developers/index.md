@@ -164,8 +164,11 @@ Versions follow [PEP 440](https://peps.python.org/pep-0440/) and [Semantic Versi
 
 1. Run the [Bump version workflow](https://github.com/lewisjared/rscm/actions/workflows/bump.yaml)
    on `main` and choose a `bump_rule` (`patch`, `minor` or `major`).
-   It updates the versions, compiles the changelog with `towncrier`, commits and pushes a `v*` tag.
-1. The tag triggers the [Release workflow](https://github.com/lewisjared/rscm/actions/workflows/release.yaml).
+   It updates the versions and lock files, compiles the changelog with `towncrier`,
+   commits and pushes a `v*` tag.
+1. The bump workflow then starts the
+   [Release workflow](https://github.com/lewisjared/rscm/actions/workflows/release.yaml) on that tag,
+   because a tag pushed with `GITHUB_TOKEN` triggers no workflow.
    It builds the wheels and sdist, publishes the crates to crates.io and the package to PyPI,
    and creates a GitHub release.
 

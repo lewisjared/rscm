@@ -188,10 +188,6 @@ its lags, initial values and grid weights.
 It is `ModelSpec` in code and "spec" for short, and it never depends on a scenario.
 _Avoid_: Recipe, blueprint, model config (for the spec), structure (for the spec object)
 
-**Model setup**:
-A model spec bound to prescribed data and a time axis, ready to inspect and build.
-_Avoid_: Prepared model, run inputs, model setup (for the act of building)
-
 **Parameter**:
 A number or option that configures a component,
 fixed when the component is built and constant through the run.
