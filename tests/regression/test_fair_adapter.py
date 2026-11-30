@@ -251,3 +251,22 @@ def test_patches_reject_unknown_columns() -> None:
         adapter.patches(spec, template, TABLE.assign(climate_sensitivity=3.0))
     kept = adapter.patches(spec, template, TABLE.assign(**{"forcing_scale[Ar]": 2.0}))
     assert len(kept) == len(TABLE)
+
+
+def test_patches_keep_every_member_when_no_column_has_targets() -> None:
+    spec, template, _ = compiled(scale=False)
+    table = TABLE[["forcing_scale[Solar]", "seed"]]
+    found = adapter.patches(spec, template, table)
+    assert len(found) == len(TABLE)
+    assert all(p.is_empty() for p in found)
+    assert adapter.patches(spec, template, table.iloc[:0]) == []
+
+
+def test_parameters_of_array_climate() -> None:
+    config = copy.deepcopy(load(f"calibrated_{SPEC_MEMBER}").config)
+    for key in ("ocean_heat_capacity", "ocean_heat_transfer"):
+        config["climate"][key] = np.asarray(config["climate"][key])
+    space = ADAPTER.parameters(ADAPTER.spec(structure(scale=True, config=config)))
+    heat = space.get("ocean_heat_transfer[1]")
+    assert heat is not None
+    assert heat.targets == [("EnergyBalance", "/parameters/ocean_heat_transfer/1")]

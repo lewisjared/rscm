@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from rscm.core import Parameter, ParameterKind, ParameterSpace
+from rscm.core import Parameter, ParameterKind, ParameterSpace, Patch
 from rscm.fair.config import (
     CLIMATE_CONFIGS,
     GAMMA_AUTOCORRELATION,
@@ -45,7 +45,7 @@ if TYPE_CHECKING:
     import pandas as pd
     from numpy.typing import ArrayLike
 
-    from rscm.core import Patch, Template, TimeAxis
+    from rscm.core import Template, TimeAxis
     from rscm.spec import Prescribed
 
 __all__ = [
@@ -108,6 +108,11 @@ def spec(structure: Mapping[str, Any]) -> ConfiguredSpec:
             msg = f"structure has no {key!r}"
             raise ValueError(msg)
     config = copy.deepcopy(structure["config"])
+    # Lists, so each layer's value can be tagged and found by pointer.
+    config["climate"] = {
+        k: np.asarray(v, dtype=np.float64).tolist() if np.ndim(v) else v
+        for k, v in config["climate"].items()
+    }
     time_axis = structure["time_axis"]
     scale = bool(structure.get("scale_prescribed_forcing", False))
     validate(config, None, time_axis, scale_prescribed_forcing=scale)
@@ -221,6 +226,8 @@ def patches(spec: ModelSpec, template: Template, table: pd.DataFrame) -> list[Pa
             _check_drivers(table.index, column, column_values, parameter.default)
         if parameter.targets or parameter.initial_values:
             values[column] = column_values
+    if not values:
+        return [Patch() for _ in table.index]
     return space.patches(template, values)
 
 
