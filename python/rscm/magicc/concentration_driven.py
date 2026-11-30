@@ -33,14 +33,20 @@ from rscm.magicc import model
 from rscm.magicc.emissions_driven import COMPONENTS, OPTIONAL_COMPONENTS
 
 if TYPE_CHECKING:
-    from rscm.core import TimeAxis
+    from collections.abc import Mapping
+
+    from rscm.core import GridType, TimeAxis
     from rscm.magicc.model import Inputs, ModelConfig
-    from rscm.spec import ModelSetup
+    from rscm.spec import ModelSetup, ModelSpec
+
+NAME = "MAGICC concentration-driven"
 
 __all__ = [
     "COMPONENTS",
+    "NAME",
     "OPTIONAL_COMPONENTS",
     "setup_model",
+    "spec",
 ]
 
 _PRESCRIBED: dict[str, dict[str, Any]] = {
@@ -64,15 +70,35 @@ def setup_model(config: ModelConfig, inputs: Inputs, time_axis: TimeAxis) -> Mod
     and the prescribed forcing of each ForcingAggregation agent.
     The setup holds the switch years set to infinity.
     """
-    components = {
-        name: {**parameters, **_PRESCRIBED.get(name, {})}
-        for name, parameters in config["components"].items()
-    }
     return model.setup(
-        {**config, "components": components},
+        _prescribed(config),
         inputs,
         time_axis,
         required=COMPONENTS,
         optional=OPTIONAL_COMPONENTS,
-        name="MAGICC concentration-driven",
+        name=NAME,
     )
+
+
+def spec(
+    config: ModelConfig, prescribed: Mapping[str, tuple[str, GridType]]
+) -> ModelSpec:
+    """Return the spec of a concentration-driven model, before it has inputs.
+
+    ``prescribed`` gives the unit and grid of each input, as `setup_model` reads them.
+    """
+    return model.spec(
+        _prescribed(config),
+        prescribed,
+        required=COMPONENTS,
+        optional=OPTIONAL_COMPONENTS,
+        name=NAME,
+    )
+
+
+def _prescribed(config: ModelConfig) -> ModelConfig:
+    components = {
+        name: {**parameters, **_PRESCRIBED.get(name, {})}
+        for name, parameters in config["components"].items()
+    }
+    return {**config, "components": components}

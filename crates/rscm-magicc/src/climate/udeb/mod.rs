@@ -143,6 +143,11 @@ pub struct ClimateUDEB {
     /// Falls back to `[1.0; 4]` (uniform) if the weighted sum is near zero.
     #[serde(skip)]
     co2_qfrac: [FloatValue; 4],
+
+    /// Subannual forcing with its unset pattern and internal efficacy derived.
+    /// The parameters keep it as given, so a patched sensitivity derives them again.
+    #[serde(skip)]
+    subannual_forcing: Option<SubannualForcing>,
 }
 
 /// The serialised form of [`ClimateUDEB`], from which every derived field is rebuilt.
@@ -241,11 +246,12 @@ impl ClimateUDEB {
             )));
         }
 
-        let mut parameters = parameters;
-        if let Some(f) = parameters.subannual_forcing.take() {
-            parameters.subannual_forcing = Some(Self::resolve_subannual(&parameters, f)?);
-        }
-        if let Some(f) = &parameters.subannual_forcing {
+        let subannual_forcing = parameters
+            .subannual_forcing
+            .clone()
+            .map(|f| Self::resolve_subannual(&parameters, f))
+            .transpose()?;
+        if let Some(f) = &subannual_forcing {
             let internal = f.internal_efficacy.unwrap_or(1.0);
             if !(f.scale.is_finite() && f.efficacy.is_finite())
                 || !internal.is_finite()
@@ -299,6 +305,7 @@ impl ClimateUDEB {
             matrix_inverse,
             co2_internal_efficacy,
             co2_qfrac,
+            subannual_forcing,
         })
     }
 
@@ -359,9 +366,14 @@ impl ClimateUDEB {
         self.co2_internal_efficacy
     }
 
-    /// Parameters, with the subannual forcing's unset pattern and internal efficacy derived.
+    /// Parameters, as given.
     pub fn parameters(&self) -> &ClimateUDEBParameters {
         &self.parameters
+    }
+
+    /// Subannual forcing, with its unset pattern and internal efficacy derived.
+    pub fn subannual_forcing(&self) -> Option<&SubannualForcing> {
+        self.subannual_forcing.as_ref()
     }
 
     /// Get the per-box CO2 forcing fractions.
@@ -685,25 +697,21 @@ impl ClimateUDEB {
 
         // The last substep takes the internal efficacy from the previous year's sensitivity
         // and the others the one before, so the first two years start from the initial one.
-        let subannual_scales = self
-            .parameters
-            .subannual_forcing
-            .as_ref()
-            .map_or((1.0, 1.0), |f| {
-                let initial = f.internal_efficacy.unwrap_or(1.0);
-                let (previous, current) = if f.regional_pattern.is_some() {
-                    let current = state.subannual_next_internal_efficacy.unwrap_or(initial);
-                    let previous = state.subannual_internal_efficacy.unwrap_or(current);
-                    state.subannual_internal_efficacy = Some(current);
-                    (previous, current)
-                } else {
-                    (initial, initial)
-                };
-                (
-                    f.scale * (f.efficacy / previous),
-                    f.scale * (f.efficacy / current),
-                )
-            });
+        let subannual_scales = self.subannual_forcing.as_ref().map_or((1.0, 1.0), |f| {
+            let initial = f.internal_efficacy.unwrap_or(1.0);
+            let (previous, current) = if f.regional_pattern.is_some() {
+                let current = state.subannual_next_internal_efficacy.unwrap_or(initial);
+                let previous = state.subannual_internal_efficacy.unwrap_or(current);
+                state.subannual_internal_efficacy = Some(current);
+                (previous, current)
+            } else {
+                (initial, initial)
+            };
+            (
+                f.scale * (f.efficacy / previous),
+                f.scale * (f.efficacy / current),
+            )
+        });
 
         // Pre-compute ground heat capacity if enabled
         let c_ground = if self.parameters.include_land_heat_capacity {
@@ -731,7 +739,7 @@ impl ClimateUDEB {
         let mut forcing_end = None;
         for step_idx in first_step..=self.parameters.steps_per_year {
             let frac = (t_current + step_idx as FloatValue / steps) - t_current;
-            let extra = match &self.parameters.subannual_forcing {
+            let extra = match &self.subannual_forcing {
                 Some(extra) => {
                     let values = extra.at(t_current, step_idx, self.parameters.steps_per_year);
                     let scale = if step_idx == self.parameters.steps_per_year {
@@ -861,7 +869,7 @@ impl ClimateUDEB {
         if let Some(SubannualForcing {
             regional_pattern: Some(pattern),
             ..
-        }) = &self.parameters.subannual_forcing
+        }) = &self.subannual_forcing
         {
             state.subannual_next_internal_efficacy = Some(lamcalc::calc_internal_efficacy(
                 erf_2xco2,
@@ -2261,7 +2269,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-            let f = component.parameters.subannual_forcing.unwrap();
+            let f = component.subannual_forcing.unwrap();
             (f.regional_pattern.unwrap(), f.internal_efficacy.unwrap())
         };
 

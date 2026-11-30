@@ -7,12 +7,13 @@ and the MAGICC component builders are in [rscm.magicc][].
 
 Submodules load on first attribute access,
 so `rscm.core.TimeAxis` works after a bare `import rscm`.
+[rscm.Adapter][rscm.spec.Adapter] is the interface ensemble runners call.
 """
 
 import importlib
 import importlib.metadata
 import warnings
-from types import ModuleType
+from typing import Any
 
 from ._lib import __version__ as _lib_version
 
@@ -46,12 +47,17 @@ if __version__ != _lib_version:
     )
 
 
-def __getattr__(name: str) -> ModuleType:
+_ATTRIBUTES = {"Adapter": "spec"}
+
+
+def __getattr__(name: str) -> Any:
     if name in _SUBMODULES:
         return importlib.import_module(f"{__name__}.{name}")
+    if name in _ATTRIBUTES:
+        return getattr(importlib.import_module(f"{__name__}.{_ATTRIBUTES[name]}"), name)
     msg = f"module {__name__!r} has no attribute {name!r}"
     raise AttributeError(msg)
 
 
 def __dir__() -> list[str]:
-    return sorted({*globals(), *_SUBMODULES})
+    return sorted({*globals(), *_SUBMODULES, *_ATTRIBUTES})

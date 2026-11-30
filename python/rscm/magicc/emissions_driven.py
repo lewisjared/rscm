@@ -40,14 +40,18 @@ from typing import TYPE_CHECKING
 from rscm.magicc import model
 
 if TYPE_CHECKING:
-    from rscm.core import TimeAxis
+    from collections.abc import Mapping
+
+    from rscm.core import GridType, TimeAxis
     from rscm.magicc.model import Inputs, ModelConfig
-    from rscm.spec import ModelSetup
+    from rscm.spec import ModelSetup, ModelSpec
 
 __all__ = [
     "COMPONENTS",
+    "NAME",
     "OPTIONAL_COMPONENTS",
     "setup_model",
+    "spec",
 ]
 
 COMPONENTS = (
@@ -67,6 +71,7 @@ COMPONENTS = (
 """Components the configuration must give parameters for."""
 
 OPTIONAL_COMPONENTS = ("Permafrost", "SeaLevelRise")
+NAME = "MAGICC emissions-driven"
 """Components the model includes when the configuration gives their parameters."""
 
 
@@ -84,5 +89,21 @@ def setup_model(config: ModelConfig, inputs: Inputs, time_axis: TimeAxis) -> Mod
         time_axis,
         required=COMPONENTS,
         optional=OPTIONAL_COMPONENTS,
-        name="MAGICC emissions-driven",
+        name=NAME,
+    )
+
+
+def spec(
+    config: ModelConfig, prescribed: Mapping[str, tuple[str, GridType]]
+) -> ModelSpec:
+    """Return the spec of an emissions-driven model, before it has inputs.
+
+    ``prescribed`` gives the unit and grid of each input, as `setup_model` reads them.
+    """
+    return model.spec(
+        config,
+        prescribed,
+        required=COMPONENTS,
+        optional=OPTIONAL_COMPONENTS,
+        name=NAME,
     )

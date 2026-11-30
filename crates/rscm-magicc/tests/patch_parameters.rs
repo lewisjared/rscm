@@ -1,5 +1,6 @@
 //! One parameter patches ClimateUDEB's and ForcingAggregation's equilibrium climate sensitivity,
-//! and an integral value patches N2OChemistry's integer stratospheric delay.
+//! with what ClimateUDEB derives from it, and an integral value patches N2OChemistry's
+//! integer stratospheric delay.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,12 +18,32 @@ use rscm_magicc::climate::ClimateUDEB;
 use rscm_magicc::forcing::ForcingAggregation;
 use rscm_magicc::parameters::{
     ClimateUDEBParameters, EfficacyClimate, ForcingAggregationParameters, N2OChemistryParameters,
+    SubannualForcing,
 };
 use serde_json::Value;
 
 fn climate(ecs: FloatValue) -> ClimateUDEB {
     ClimateUDEB::from_parameters(ClimateUDEBParameters {
         ecs,
+        ..Default::default()
+    })
+    .unwrap()
+}
+
+/// Climate with volcanic-like forcing whose pattern and internal efficacy it derives.
+fn volcanic_climate(ecs: FloatValue) -> ClimateUDEB {
+    ClimateUDEB::from_parameters(ClimateUDEBParameters {
+        ecs,
+        subannual_forcing: Some(SubannualForcing {
+            start: 1850.0,
+            values: vec![[-1.0, -0.5, -2.0, -0.3]; 120],
+            scale: 1.0,
+            regional_pattern: None,
+            regional_pattern_years: Some([1850.0, 1859.0]),
+            efficacy: 1.0,
+            internal_efficacy: None,
+            initial_erf_2xco2: 3.71,
+        }),
         ..Default::default()
     })
     .unwrap()
@@ -83,6 +104,35 @@ fn patching_ecs_matches_rebuilding_both_components() {
         "Template::patch of ecs: {:?} per call",
         start.elapsed() / repeats
     );
+}
+
+#[test]
+fn patching_ecs_derives_the_subannual_internal_efficacy_again() {
+    let mut builder = ModelBuilder::new();
+    builder
+        .with_time_axis(Arc::new(TimeAxis::from_values(Array::range(
+            1850.0, 1860.0, 1.0,
+        ))))
+        .with_component(Arc::new(volcanic_climate(3.0)))
+        .with_missing_prescribed_allowed()
+        .with_initial_grid_values(HashMap::from([(
+            SURFACE_AIR_TEMPERATURE_CHANGE.to_string(),
+            vec![0.0; 4],
+        )]));
+    let template = builder.compile().unwrap();
+    let mut space = ParameterSpace::new();
+    space.with_parameter(
+        Parameter::new("ecs", ParameterKind::Value, 3.0)
+            .with_target("ClimateUDEB", "/parameters/ecs"),
+    );
+
+    let patch = template.patch(&space, &[("ecs", 4.5)]).unwrap();
+    let patched = serialised(patch.component("ClimateUDEB").unwrap().as_ref());
+    assert_eq!(patched, serialised(&volcanic_climate(4.5)));
+    let derived = |climate: &ClimateUDEB| climate.subannual_forcing().unwrap().internal_efficacy;
+    let rebuilt: ClimateUDEB = serde_json::from_value(patched).unwrap();
+    assert_eq!(derived(&rebuilt), derived(&volcanic_climate(4.5)));
+    assert_ne!(derived(&rebuilt), derived(&volcanic_climate(3.0)));
 }
 
 fn n2o_template() -> rscm_core::model::Template {
