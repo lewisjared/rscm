@@ -2,19 +2,27 @@
 
 import numpy as np
 import pytest
+import stages
 
 from regression import full_run
-from rscm.core import Model, Record
-from rscm.magicc import emissions_driven, full
+from rscm.core import Model, PrescribedLayout, Record
+from rscm.magicc import full, magicc7
 
 
 @pytest.fixture(scope="module")
-def setup():
+def instantiate():
+    """Make an unrun member of the default run's template on each call."""
     run = full_run.load_default()
-    config, inputs = full.from_magicc7(
-        run.time_axis, full_run.emissions(run), input_files=full.load_inputs()
+    emissions = full_run.emissions(run)
+    spec = magicc7.spec(
+        stages.magicc7_structure(
+            run.time_axis, emissions, input_files=full.load_inputs()
+        )
     )
-    return emissions_driven.setup_model(config, inputs, run.time_axis)
+    data = stages.collection(magicc7.inputs(spec, emissions))
+    template = spec.compile(run.time_axis, PrescribedLayout.of(data))
+    scenario = template.prepare(data)
+    return lambda: template.instantiate(scenario)
 
 
 def _assert_identical(actual, expected):
@@ -34,11 +42,11 @@ def _assert_identical(actual, expected):
     ],
     ids=["restore", "branch"],
 )
-def test_mid_run_record_resumes_to_the_uninterrupted_run(setup, resume):
-    uninterrupted = setup.builder().build()
+def test_mid_run_record_resumes_to_the_uninterrupted_run(instantiate, resume):
+    uninterrupted = instantiate()
     uninterrupted.run()
 
-    model = setup.builder().build()
+    model = instantiate()
     for _ in range(120):
         model.step()
     resumed = resume(model.checkpoint())

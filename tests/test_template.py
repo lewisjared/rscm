@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+import stages
 
 from rscm.core import (
     GridType,
@@ -69,12 +70,12 @@ def test_members_match_built_models(spec, template, time_axis):
         },
         initial_values={CONCENTRATION: 300.0},
     )
-    expected = patched.bind({EMISSIONS: emissions(time_axis, 2.0)}, time_axis).run()
+    expected = stages.run(patched, {EMISSIONS: emissions(time_axis, 2.0)}, time_axis)
     assert np.array_equal(concentration(member), concentration(expected))
 
     unpatched = template.instantiate(scenario)
     unpatched.run()
-    expected = spec.bind({EMISSIONS: emissions(time_axis, 2.0)}, time_axis).run()
+    expected = stages.run(spec, {EMISSIONS: emissions(time_axis, 2.0)}, time_axis)
     assert np.array_equal(concentration(unpatched), concentration(expected))
 
 
@@ -205,9 +206,9 @@ def test_restore_fails_for_another_structure(time_axis, template):
         components={"Other": ComponentSpec(LinearConcentration)},
         initial_values={CONCENTRATION: 278.0},
     )
-    record = (
-        other.bind({EMISSIONS: emissions(time_axis)}, time_axis).build().checkpoint()
-    )
+    record = stages.instantiate(
+        other, {EMISSIONS: emissions(time_axis)}, time_axis
+    ).checkpoint()
     with pytest.raises(ValueError, match="components are labelled Other"):
         template.restore(record)
 

@@ -7,12 +7,14 @@ component alone. See ``regression/full_run.py`` for the fixture.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 from functools import partial
 
 import numpy as np
 import numpy.testing as npt
 import pytest
+import stages
 
 from regression import full_run
 from rscm._lib.magicc import (
@@ -26,7 +28,7 @@ from rscm._lib.magicc import (
 )
 from rscm.core import VariableRole
 from rscm.interop import from_inputs
-from rscm.magicc import emissions_driven, full
+from rscm.magicc import emissions_driven, full, magicc7
 from rscm.magicc import prescribed as pr
 from rscm.names import (
     EFFICACY_ADJUSTED_ERF,
@@ -283,15 +285,16 @@ def _all_outputs(model):
 WRITES = (VariableRole.Output, VariableRole.State)
 
 
-def _prescribing(setup, modelled, variable):
-    """``setup`` with ``variable``'s producer replaced by its outputs in ``modelled``.
+def _prescribing(spec, prescribed, time_axis, modelled, variable):
+    """``spec`` with ``variable``'s producer replaced by its outputs in ``modelled``.
 
     Every output of the producer that another component reads is prescribed.
     The lags stay as they are.
-    Also returns the producer's other outputs, which the new setup leaves unset.
+    Returns the new spec and prescribed data,
+    and the producer's other outputs, which the new spec leaves unset.
     """
     outputs = _all_outputs(modelled)
-    built = {key: c.build() for key, c in setup.spec.components.items()}
+    built = {key: c.build() for key, c in spec.components.items()}
 
     def writes(c):
         return {d.name: d for d in c.definitions() if d.role in WRITES}
@@ -304,25 +307,24 @@ def _prescribing(setup, modelled, variable):
         for d in c.definitions()
         if d.role == VariableRole.Input
     }
-    axis = setup.time_axis
     series = from_inputs(
         {
-            name: (outputs[name][: len(axis)], d.unit)
+            name: (outputs[name][: len(time_axis)], d.unit)
             for name, d in written.items()
             if name in read
         },
-        axis,
+        time_axis,
     )
     replaced = {name: series[name] for name in series}
     assert variable in replaced
-    spec = dataclasses.replace(
-        setup.spec,
-        components={k: c for k, c in setup.spec.components.items() if k != producer},
+    replacement = dataclasses.replace(
+        spec,
+        components={k: c for k, c in spec.components.items() if k != producer},
         initial_values={
-            k: v for k, v in setup.spec.initial_values.items() if k not in written
+            k: v for k, v in spec.initial_values.items() if k not in written
         },
     )
-    return spec.bind({**setup.prescribed, **replaced}, axis), written.keys() - replaced
+    return replacement, {**prescribed, **replaced}, written.keys() - replaced
 
 
 @pytest.mark.parametrize(
@@ -335,10 +337,13 @@ def _prescribing(setup, modelled, variable):
 )
 def test_prescribed_output_matches_modelled(load, variable):
     """Prescribing a variable with its modelled values reproduces the run exactly."""
-    setup = full_run.setup_coupled(load())
-    modelled = setup.run()
-    replaced, unset = _prescribing(setup, modelled, variable)
-    prescribed = _all_outputs(replaced.run())
+    run = load()
+    spec, prescribed = full_run.setup_coupled(run)
+    modelled = stages.run(spec, prescribed, run.time_axis)
+    replacement, replaced, unset = _prescribing(
+        spec, prescribed, run.time_axis, modelled, variable
+    )
+    prescribed = _all_outputs(stages.run(replacement, replaced, run.time_axis))
     expected = _all_outputs(modelled)
     assert variable in prescribed
     for name in unset:
@@ -561,18 +566,39 @@ def test_from_magicc7_zero_nitrate_factor():
     assert np.isfinite(temperature.values()[:-1]).all()
 
 
-def _magicc7(parameters):
-    run = full_run.load_default()
-    return full.from_magicc7(
-        run.time_axis,
-        full_run.magicc7_emissions(run),
-        parameters={**run.parameters, **parameters},
-        convention=Convention.MAGICC7,
+def _magicc7(parameters, run=None):
+    """The MAGICC7 adapter's spec of a run with ``parameters``, and its inputs."""
+    run = full_run.load_default() if run is None else run
+    structure = full_run.magicc7_structure(
+        run, parameters={**run.parameters, **parameters}
     )
+    spec = magicc7.spec(structure)
+    emissions = full_run.magicc7_emissions(run)
+    return spec, full.translate_inputs(spec.translation, emissions)
 
 
-def _box_forcing(config, inputs):
-    agents = config["components"]["ForcingAggregation"]["agents"]
+def _edited(spec, label, edit):
+    """``spec`` with ``edit`` applied to a copy of the parameters of ``label``."""
+    component = spec.components[label]
+    parameters = copy.deepcopy(dict(component.parameters))
+    edit(parameters)
+    replaced = dataclasses.replace(component, parameters=parameters)
+    return dataclasses.replace(spec, components={**spec.components, label: replaced})
+
+
+def _temperature(spec):
+    """The regional temperature of the spec's model on the default run's emissions."""
+    run = full_run.load_default()
+    prescribed = magicc7.inputs(spec, full_run.magicc7_emissions(run))
+    model = stages.run(spec, prescribed, run.time_axis)
+    boxes = model.timeseries().get_four_box_timeseries_by_name(
+        SURFACE_AIR_TEMPERATURE_CHANGE
+    )
+    return boxes.values()
+
+
+def _box_forcing(spec, inputs):
+    agents = spec.components["ForcingAggregation"].parameters["agents"]
     time = full_run.load_default().years
     erf = {k: v for k, (v, _) in inputs.items() if k.startswith(ERF)}
     return ForcingAggregationBuilder.from_parameters(
@@ -615,24 +641,25 @@ def test_direct_aerosol_scaling_follows_spec(parameters, agent, fields):
 
     The prescribed ERF inputs are unscaled, so they do not change.
     """
-    config, inputs = _magicc7({})
-    expected_config, expected_inputs = _magicc7(parameters)
+    spec, inputs = _magicc7({})
+    expected_spec, expected_inputs = _magicc7(parameters)
     for name, (values, _) in expected_inputs.items():
         if name.startswith(ERF):
             npt.assert_array_equal(values, inputs[name][0], err_msg=name)
 
-    for a in config["components"]["ForcingAggregation"]["agents"]:
-        if a["variable"] == f"{ERF}|{agent}":
-            for key, value in fields.items():
-                if isinstance(value, dict):
-                    a[key] = {**a[key], **value}
-                elif value is None:
-                    a.pop(key)
-                else:
-                    a[key] = value
+    def scale(aggregation):
+        for a in aggregation["agents"]:
+            if a["variable"] == f"{ERF}|{agent}":
+                for key, value in fields.items():
+                    if isinstance(value, dict):
+                        a[key] = {**a[key], **value}
+                    elif value is None:
+                        a.pop(key)
+                    else:
+                        a[key] = value
 
-    actual = _box_forcing(config, inputs)
-    expected = _box_forcing(expected_config, expected_inputs)
+    actual = _box_forcing(_edited(spec, "ForcingAggregation", scale), inputs)
+    expected = _box_forcing(expected_spec, expected_inputs)
     for name, values in expected.items():
         npt.assert_array_equal(actual[name], values, err_msg=name)
 
@@ -657,24 +684,20 @@ def test_model_follows_direct_aerosol_scaling_on_spec(parameters, agent, fields)
 
     The scaled forcing and the regional patterns taken from it both follow the spec.
     """
-    run = full_run.load_default()
-    config, inputs = _magicc7({})
-    expected_config, expected_inputs = _magicc7(parameters)
-    for a in config["components"]["ForcingAggregation"]["agents"]:
-        if a["variable"] == f"{ERF}|{agent}":
-            for key, value in fields.items():
-                a[key] = {**a[key], **value}
+    spec, _ = _magicc7({})
+    expected_spec, _ = _magicc7(parameters)
 
-    def temperature(config, inputs):
-        model = emissions_driven.setup_model(config, inputs, run.time_axis).run()
-        boxes = model.timeseries().get_four_box_timeseries_by_name(
-            SURFACE_AIR_TEMPERATURE_CHANGE
-        )
-        return boxes.values()
+    def scale(aggregation):
+        for a in aggregation["agents"]:
+            if a["variable"] == f"{ERF}|{agent}":
+                for key, value in fields.items():
+                    a[key] = {**a[key], **value}
 
-    expected = temperature(expected_config, expected_inputs)
-    npt.assert_array_equal(temperature(config, inputs), expected)
-    assert not np.array_equal(expected, temperature(*_magicc7({})))
+    expected = _temperature(expected_spec)
+    npt.assert_array_equal(
+        _temperature(_edited(spec, "ForcingAggregation", scale)), expected
+    )
+    assert not np.array_equal(expected, _temperature(spec))
 
 
 NITRATE_CLOUD_FIELDS = {
@@ -699,9 +722,9 @@ NITRATE_CLOUD_FIELDS = {
 """Spec field of each MAGICC7 nitrate and cloud parameter the AR6 ensemble varies."""
 
 
-def _nitrate_cloud(config, inputs, time):
+def _nitrate_cloud(spec, inputs, time):
     """NitrateCloudForcing outputs and its nitrate pattern."""
-    parameters = config["components"]["NitrateCloudForcing"]
+    parameters = dict(spec.components["NitrateCloudForcing"].parameters)
     builder = NitrateCloudForcingBuilder.from_parameters(parameters)
     names = [
         d.name for d in builder.build().definitions() if d.role == VariableRole.Input
@@ -729,30 +752,24 @@ def test_nitrate_cloud_follows_ar6_member_on_spec(member):
         )
     }
 
-    def translate(parameters):
-        return full.from_magicc7(
-            run.time_axis,
-            full_run.magicc7_emissions(run),
-            parameters=parameters,
-            convention=Convention.MAGICC7,
-        )
-
-    config, inputs = translate({**p, **reset})
-    expected_config, expected_inputs = translate(p)
-    spec = config["components"]["NitrateCloudForcing"]
+    spec, inputs = _magicc7(reset, run)
+    expected_spec, expected_inputs = _magicc7({}, run)
     assert p["rf_no3t_dir_apply"] == p["rf_cloud_albedo_aer_apply"] == 2
-    spec["nitrate"]["harmonisation"] = None
-    spec["cloud_albedo"]["harmonisation"] = None
-    for key, path in NITRATE_CLOUD_FIELDS.items():
-        target = spec
-        for field in path[:-1]:
-            target = target[field]
-        value = p[key]
-        target[path[-1]] = list(value) if isinstance(value, list) else value
 
-    actual, pattern = _nitrate_cloud(config, inputs, run.years)
+    def set_member(nitrate_cloud):
+        nitrate_cloud["nitrate"]["harmonisation"] = None
+        nitrate_cloud["cloud_albedo"]["harmonisation"] = None
+        for key, path in NITRATE_CLOUD_FIELDS.items():
+            target = nitrate_cloud
+            for field in path[:-1]:
+                target = target[field]
+            value = p[key]
+            target[path[-1]] = list(value) if isinstance(value, list) else value
+
+    member_spec = _edited(spec, "NitrateCloudForcing", set_member)
+    actual, pattern = _nitrate_cloud(member_spec, inputs, run.years)
     expected, expected_pattern = _nitrate_cloud(
-        expected_config, expected_inputs, run.years
+        expected_spec, expected_inputs, run.years
     )
     assert pattern == expected_pattern
     for name, values in expected.items():
@@ -775,21 +792,17 @@ def test_model_follows_nitrate_cloud_on_spec(parameters, path, value):
     """A model with a nitrate or cloud parameter changed on its spec
     runs as if rebuilt from MAGICC7, including nitrate's efficacy pattern.
     """
-    run = full_run.load_default()
-    config, inputs = _magicc7({})
-    expected_config, expected_inputs = _magicc7(parameters)
-    target = config["components"]["NitrateCloudForcing"]
-    for field in path[:-1]:
-        target = target[field]
-    target[path[-1]] = value
+    spec, _ = _magicc7({})
+    expected_spec, _ = _magicc7(parameters)
 
-    def temperature(config, inputs):
-        model = emissions_driven.setup_model(config, inputs, run.time_axis).run()
-        boxes = model.timeseries().get_four_box_timeseries_by_name(
-            SURFACE_AIR_TEMPERATURE_CHANGE
-        )
-        return boxes.values()
+    def set_value(nitrate_cloud):
+        target = nitrate_cloud
+        for field in path[:-1]:
+            target = target[field]
+        target[path[-1]] = value
 
-    expected = temperature(expected_config, expected_inputs)
-    npt.assert_array_equal(temperature(config, inputs), expected)
-    assert not np.array_equal(expected, temperature(*_magicc7({})))
+    expected = _temperature(expected_spec)
+    npt.assert_array_equal(
+        _temperature(_edited(spec, "NitrateCloudForcing", set_value)), expected
+    )
+    assert not np.array_equal(expected, _temperature(spec))

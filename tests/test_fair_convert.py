@@ -6,9 +6,10 @@ from typing import Any
 
 import numpy as np
 import pytest
+import stages
 
 from rscm import names
-from rscm.fair import from_fair, naming, setup_model
+from rscm.fair import from_fair, naming
 from rscm.validation import InputValidationError, IssueKind
 
 fair = pytest.importorskip("fair")
@@ -55,7 +56,7 @@ def _issues(f: Any) -> set[tuple[IssueKind, str]]:
 
 
 def _temperature(config: Any, inputs: Any, time_axis: Any) -> np.ndarray[Any, Any]:
-    outputs = setup_model(config, inputs, time_axis).run().timeseries()
+    outputs = stages.run_fair(config, inputs, time_axis).timeseries()
     series = outputs.get_timeseries_by_name(names.SURFACE_AIR_TEMPERATURE_CHANGE)
     assert series is not None
     return np.asarray(series.values())

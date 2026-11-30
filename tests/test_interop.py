@@ -6,6 +6,7 @@ import numpy as np
 import numpy.testing as npt
 import pandas as pd
 import pytest
+import stages
 
 from rscm import interop
 from rscm.core import (
@@ -20,8 +21,9 @@ from rscm.core import (
     Timeseries,
     TimeseriesCollection,
 )
-from rscm.fair import from_fair, setup_model
-from rscm.magicc import emissions_driven, full
+from rscm.fair import from_fair
+from rscm.magicc import full, magicc7
+from rscm.magicc import model as magicc_model
 from rscm.magicc.prescribed import area_fractions
 from rscm.names import (
     ERF as EFFECTIVE_RADIATIVE_FORCING,
@@ -420,9 +422,10 @@ def magicc_run():
         for sector in ("Fossil", "Biosphere")
     }
     emissions |= {s: np.zeros(len(years)) for s in full.halocarbon_species()}
-    config, inputs = full.from_magicc7(time_axis, emissions)
-    model = emissions_driven.setup_model(config, inputs, time_axis).run()
-    return config, inputs, time_axis, model
+    spec = magicc7.spec(stages.magicc7_structure(time_axis, emissions))
+    inputs = full.translate_inputs(spec.translation, emissions)
+    model = stages.run(spec, magicc7.inputs(spec, emissions), time_axis)
+    return spec, inputs, time_axis, model
 
 
 def test_magicc_run_round_trips(magicc_run):
@@ -447,11 +450,12 @@ def test_magicc_run_round_trips(magicc_run):
 
 
 def test_magicc_inputs_from_a_dataframe(magicc_run):
-    config, inputs, time_axis, model = magicc_run
+    spec, inputs, time_axis, model = magicc_run
     df = interop.from_inputs(inputs, time_axis).to_dataframe()
-    rerun = emissions_driven.setup_model(
-        config, interop.to_inputs(df, time_axis), time_axis
-    ).run()
+    prescribed = magicc_model.prescribe(
+        spec, interop.to_inputs(df, time_axis), time_axis
+    )
+    rerun = stages.run(spec, prescribed, time_axis)
     pd.testing.assert_frame_equal(
         rerun.timeseries().to_dataframe(), model.timeseries().to_dataframe()
     )
@@ -462,10 +466,10 @@ def test_fair_run_round_trips():
     from test_fair_convert import _fair  # noqa: PLC0415
 
     config, inputs, time_axis = from_fair(_fair())
-    out = setup_model(config, inputs, time_axis).run().timeseries()
+    out = stages.run_fair(config, inputs, time_axis).timeseries()
     assert_same_collection(interop.from_dataframe(out.to_dataframe()), out)
     assert_same_collection(interop.from_xarray(out.to_xarray()), out)
 
     df = interop.from_inputs(inputs, time_axis).to_dataframe()
-    rerun = setup_model(config, interop.to_inputs(df, time_axis), time_axis).run()
+    rerun = stages.run_fair(config, interop.to_inputs(df, time_axis), time_axis)
     pd.testing.assert_frame_equal(rerun.timeseries().to_dataframe(), out.to_dataframe())

@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from functools import cache
 
 import numpy as np
 import pytest
+import stages
 
+import rscm
 from regression import full_run, test_fair
-from rscm.fair import run as fair_run
-from rscm.magicc import concentration_driven, emissions_driven, full
-from rscm.magicc import model as magicc_model
+from rscm.fair import adapter as fair_adapter
+from rscm.magicc import full, magicc7
 from rscm.names import (
     ANNUAL_MEAN_SURFACE_AIR_TEMPERATURE_CHANGE,
     ATMOSPHERIC_CONCENTRATIONS_CO2,
@@ -42,11 +44,27 @@ def _shuffle(components, seed):
     ]
 
 
-def _shuffled(function, seed):
-    def wrapper(*args, **kwargs):
-        return dict(_shuffle(function(*args, **kwargs).items(), seed))
+class _Shuffled:
+    """An adapter whose spec has the components of ``adapter``'s in a shuffled order."""
 
-    return wrapper
+    def __init__(self, adapter, seed):
+        self.adapter = adapter
+        self.seed = seed
+
+    def spec(self, structure):
+        spec = self.adapter.spec(structure)
+        components = dict(_shuffle(spec.components.items(), self.seed))
+        assert list(components) != list(spec.components)
+        return dataclasses.replace(spec, components=components)
+
+    def inputs(self, spec, scenario):
+        return self.adapter.inputs(spec, scenario)
+
+    def parameters(self, spec):
+        return self.adapter.parameters(spec)
+
+    def patches(self, spec, template, table):
+        return self.adapter.patches(spec, template, table)
 
 
 @cache
@@ -54,17 +72,17 @@ def _input_files():
     return full.load_inputs(full_run.load().parameters)
 
 
-def _run_magicc7(*, concentrations=False, **parameters):
+def _run_magicc7(adapter=magicc7, *, concentrations=False, **parameters):
     run = full_run.load()
-    config, inputs = full.from_magicc7(
+    emissions = full_run.emissions(run)
+    structure = stages.magicc7_structure(
         run.time_axis,
-        full_run.emissions(run),
+        emissions,
         parameters={**run.parameters, **parameters},
         input_files=_input_files(),
         concentration_driven=concentrations,
     )
-    model = concentration_driven if concentrations else emissions_driven
-    return model.setup_model(config, inputs, run.time_axis).run()
+    return rscm.run_one(adapter, structure, emissions, run.time_axis)
 
 
 MAGICC7_CASES = {
@@ -77,26 +95,24 @@ MAGICC7_CASES = {
 
 
 @pytest.mark.parametrize("parameters", MAGICC7_CASES.values(), ids=MAGICC7_CASES)
-def test_magicc7_shuffled(monkeypatch, parameters):
+def test_magicc7_shuffled(parameters):
     expected = _outputs(_run_magicc7(**parameters))
-    original = magicc_model.component_specs
     for seed in range(3):
-        monkeypatch.setattr(magicc_model, "component_specs", _shuffled(original, seed))
-        _assert_identical(_outputs(_run_magicc7(**parameters)), expected)
+        shuffled = _run_magicc7(_Shuffled(magicc7, seed), **parameters)
+        _assert_identical(_outputs(shuffled), expected)
 
 
 @pytest.mark.parametrize("case", ["ssp245", "ssp245_prescribed", "calibrated_1939"])
-def test_fair_shuffled(monkeypatch, case):
+def test_fair_shuffled(case):
     run = test_fair.load(case)
     inputs = test_fair._inputs(run.config, run.timebounds, run.timepoints)
-    expected = _outputs(fair_run.setup_model(run.config, inputs, run.time_axis).run())
-    original = fair_run._component_specs
+    structure = {"config": run.config, "time_axis": run.time_axis}
+    expected = _outputs(rscm.run_one(fair_adapter, structure, inputs, run.time_axis))
     for seed in range(3):
-        monkeypatch.setattr(fair_run, "_component_specs", _shuffled(original, seed))
-        _assert_identical(
-            _outputs(fair_run.setup_model(run.config, inputs, run.time_axis).run()),
-            expected,
+        shuffled = rscm.run_one(
+            _Shuffled(fair_adapter, seed), structure, inputs, run.time_axis
         )
+        _assert_identical(_outputs(shuffled), expected)
 
 
 def test_magicc7_coupling_lags():

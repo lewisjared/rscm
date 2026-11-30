@@ -21,16 +21,17 @@ import numpy as np
 import numpy.testing as npt
 import pandas as pd
 import pytest
+import stages
 
+import rscm
 from rscm.core import GridType, TimeAxis
 from rscm.interop import REGIONS
 from rscm.magicc import (
     ForcingAggregationBuilder,
     HalocarbonChemistryBuilder,
     NitrateCloudForcingBuilder,
-    concentration_driven,
-    emissions_driven,
     full,
+    magicc7,
 )
 from rscm.magicc import prescribed as pr
 from rscm.magicc.full import DIRECT
@@ -54,7 +55,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     from rscm.core import Model
-    from rscm.spec import ModelSetup
+    from rscm.spec import ModelSpec, Prescribed
 
 __all__ = ["EFFICACY_ADJUSTED_ERF", "ERF", "run_from_components"]
 
@@ -260,7 +261,7 @@ def output(model: Model, name: str) -> NDArray[np.float64]:
 
 
 def magicc7_emissions(run: FullRun) -> dict[str, NDArray[np.float64]]:
-    """The run's emissions in MAGICC7's units, keyed as for `full.from_magicc7`."""
+    """The run's emissions in MAGICC7's units, as `magicc7.inputs` takes them."""
     return {
         **{
             f"{s}|{sector}": run.series(f"Emissions|{s}|{sector}")
@@ -272,7 +273,7 @@ def magicc7_emissions(run: FullRun) -> dict[str, NDArray[np.float64]]:
 
 
 def emissions(run: FullRun) -> dict[str, NDArray[np.float64]]:
-    """The run's emissions as `rscm.magicc.full.from_magicc7` reads them."""
+    """The run's emissions in RSCM's units, as `magicc7.inputs` takes them."""
     return {
         name: values * emissions_conversion_factor(f"Emissions|{name}")
         for name, values in magicc7_emissions(run).items()
@@ -535,25 +536,28 @@ class Reported:
         return (anthropogenic + leaves["Solar"]) + self.run.series(f"{ERF}|Volcanic")
 
 
+def magicc7_structure(run: FullRun, **extra: Any) -> dict[str, Any]:
+    """The MAGICC7 adapter's structure of a run, with its own parameters."""
+    return stages.magicc7_structure(
+        run.time_axis,
+        magicc7_emissions(run),
+        **{"parameters": run.parameters, "convention": Convention.MAGICC7, **extra},
+    )
+
+
 @cache
 def default_model() -> Model:
     """The emissions-driven model of MAGICC7's defaults on the reference emissions."""
     run = load_default()
-    config, inputs = full.from_magicc7(
-        run.time_axis, magicc7_emissions(run), convention=Convention.MAGICC7
-    )
-    return emissions_driven.setup_model(config, inputs, run.time_axis).run()
+    structure = magicc7_structure(run, parameters={})
+    return rscm.run_one(magicc7, structure, magicc7_emissions(run), run.time_axis)
 
 
 def _recorded_model(run: FullRun) -> Model:
     """The emissions-driven model of a recorded run with its own parameters."""
-    config, inputs = full.from_magicc7(
-        run.time_axis,
-        magicc7_emissions(run),
-        parameters=run.parameters,
-        convention=Convention.MAGICC7,
+    return rscm.run_one(
+        magicc7, magicc7_structure(run), magicc7_emissions(run), run.time_axis
     )
-    return emissions_driven.setup_model(config, inputs, run.time_axis).run()
 
 
 @cache
@@ -572,14 +576,8 @@ def ar6_model(member: int) -> Model:
 def concentration_model() -> Model:
     """The concentration-driven model of the concentration-driven reference run."""
     run = load_concentrations()
-    config, inputs = full.from_magicc7(
-        run.time_axis,
-        magicc7_emissions(run),
-        parameters=run.parameters,
-        convention=Convention.MAGICC7,
-        concentration_driven=True,
-    )
-    return concentration_driven.setup_model(config, inputs, run.time_axis).run()
+    structure = magicc7_structure(run, concentration_driven=True)
+    return rscm.run_one(magicc7, structure, magicc7_emissions(run), run.time_axis)
 
 
 @cache
@@ -591,21 +589,20 @@ def reported() -> Reported:
 
 def run_coupled(run: FullRun) -> Model:
     """Run the emissions-driven model from the reference run's emissions and inputs."""
-    return setup_coupled(run).run()
+    spec, prescribed = setup_coupled(run)
+    return stages.run(spec, prescribed, run.time_axis)
 
 
-def setup_coupled(run: FullRun) -> ModelSetup:
-    """Set up the emissions-driven model from the reference run's inputs."""
+def setup_coupled(run: FullRun) -> tuple[ModelSpec, dict[str, Prescribed]]:
+    """The emissions-driven spec and prescribed data of the reference run's inputs."""
     # MAGICC7 reports an F-gas's second-year concentration in its first year.
     n_fgas = run.parameters["fgas_n"]
     species = ("CO2", "CH4", "N2O", *full.halocarbon_species()[n_fgas:])
-    config, inputs = full.from_magicc7(
-        run.time_axis,
-        magicc7_emissions(run),
-        parameters=run.parameters,
+    structure = magicc7_structure(
+        run,
         initial_concentrations={
             s: run.series(f"Atmospheric Concentrations|{s}")[0] for s in species
         },
-        convention=Convention.MAGICC7,
     )
-    return emissions_driven.setup_model(config, inputs, run.time_axis)
+    spec = magicc7.spec(structure)
+    return spec, magicc7.inputs(spec, magicc7_emissions(run))

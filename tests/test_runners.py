@@ -5,6 +5,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import pytest
+import stages
 
 import rscm
 from rscm._lib.core import TestComponentBuilder as ConversionBuilder
@@ -122,7 +123,7 @@ def run(scenarios, time_axis, table=TABLE, **kwargs) -> EnsembleResult:
 
 def expected(scenario, time_axis, lambda0, efficacy) -> dict[str, np.ndarray]:
     spec = ADAPTER.spec({"deep_ocean_efficacy": efficacy})
-    collection = spec.bind(ADAPTER.inputs(spec, scenario), time_axis).collection()
+    collection = stages.collection(ADAPTER.inputs(spec, scenario))
     template = spec.compile(time_axis, PrescribedLayout.of(collection))
     patch = ADAPTER.parameters(spec).patch(template, {"lambda0": lambda0})
     model = template.instantiate(template.prepare(collection), patch)

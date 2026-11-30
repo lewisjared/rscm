@@ -22,13 +22,15 @@ from rscm._lib.two_layer import TwoLayerBuilder
 from rscm.calibrate import (
     EnsembleSampler,
     GaussianLikelihood,
-    ModelRunner,
     ParameterSet,
     PointEstimator,
+    Runner,
     Target,
     Uniform,
     WalkerInit,
 )
+from rscm.core import Parameter, ParameterKind, ParameterSpace, PrescribedLayout
+from rscm.spec import ComponentSpec, ModelSpec
 
 
 @pytest.fixture
@@ -116,63 +118,39 @@ def calibration_setup(synthetic_observations):
 
 
 def create_model_runner(fixed_params):
-    """Create a ModelRunner for the two-layer model."""
-
-    def model_factory(param_values):
-        """
-        Create and run a two-layer model.
-
-        Parameters
-        ----------
-        param_values : dict
-            Dictionary mapping parameter names to values
-
-        Returns
-        -------
-        dict
-            Model outputs as {variable_name: {time: value}}
-        """
-        # Combine calibrated and fixed parameters
-        all_params = fixed_params.copy()
-        all_params.update(param_values)
-
-        # Create component
-        component = TwoLayerBuilder.from_parameters(all_params).build()
-
-        # Run model with simple forcing scenario (single step)
-        time_axis = TimeAxis.from_values(np.array([2000.0, 2010.0]))
-        collection = TimeseriesCollection()
-        collection.add_timeseries(
-            "Effective Radiative Forcing",
-            Timeseries(
-                np.array([3.0, 3.0]), time_axis, "W/m^2", InterpolationStrategy.Previous
-            ),
-        )
-        # Add state variables required by TwoLayer
-        collection.add_timeseries(
-            "Surface Air Temperature Change",
-            Timeseries(
-                np.array([0.0, 0.0]), time_axis, "K", InterpolationStrategy.Previous
-            ),
-        )
-        collection.add_timeseries(
-            "Ocean Temperature|Layer 2",
-            Timeseries(
-                np.array([0.0, 0.0]), time_axis, "K", InterpolationStrategy.Previous
-            ),
-        )
-
-        result = component.solve(2000, 2010, collection)
-        temp = result.get("Surface Air Temperature Change").as_scalar()
-
-        # Return output
-        return {"Surface Air Temperature Change": {2010.0: float(temp)}}
-
-    # Get parameter names from the factory
-    return ModelRunner(
-        model_factory=model_factory,
-        parameter_names=["lambda0", "a"],
-        output_variables=["Surface Air Temperature Change"],
+    """Create a `Runner` over a two-layer template, varying lambda0 and a."""
+    time_axis = TimeAxis.from_values(np.array([2000.0, 2010.0]))
+    forcing = Timeseries(
+        np.array([3.0, 3.0]), time_axis, "W/m^2", InterpolationStrategy.Previous
+    )
+    defaults = {"lambda0": 1.0, "a": 0.0, **fixed_params}
+    spec = ModelSpec(
+        components={"Climate": ComponentSpec(TwoLayerBuilder, defaults)},
+        initial_values={
+            "Surface Air Temperature Change": 0.0,
+            "Ocean Temperature|Layer 2": 0.0,
+        },
+    )
+    data = TimeseriesCollection()
+    data.add_timeseries("Effective Radiative Forcing", forcing)
+    template = spec.compile(time_axis, PrescribedLayout.of(data))
+    space = ParameterSpace(
+        [
+            Parameter(
+                name,
+                ParameterKind.Value,
+                defaults[name],
+                targets=[("Climate", f"/parameters/{name}")],
+            )
+            for name in ("lambda0", "a")
+        ]
+    )
+    return Runner(
+        template,
+        template.prepare(data),
+        space,
+        parameters=["lambda0", "a"],
+        outputs=["Surface Air Temperature Change"],
     )
 
 
