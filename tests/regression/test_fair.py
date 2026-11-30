@@ -20,20 +20,22 @@ import numpy as np
 import numpy.testing as npt
 import pandas as pd
 import pytest
+import stages
 
+import rscm
 from rscm import names
 from rscm.core import (
     GridType,
     InterpolationStrategy,
     ModelBuilder,
     Patch,
-    PrescribedLayout,
     TimeAxis,
     Timeseries,
     VariableRole,
     VariableSchema,
 )
 from rscm.fair import (
+    adapter,
     components,
     from_fair,
     initial_values,
@@ -42,7 +44,6 @@ from rscm.fair import (
     prescribed_forcing_scales,
     read_calibration,
     run_ensemble,
-    setup_model,
     with_lags,
 )
 from rscm.fair.config import (
@@ -54,6 +55,7 @@ from rscm.fair.config import (
 from rscm.fair.ensemble import SPECIES_ATTRIBUTES
 from rscm.fair.run import _on_timebounds
 from rscm.magicc import ClimateUDEBBuilder
+from rscm.runners import compile_scenarios
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -169,11 +171,9 @@ def load(case: str) -> Run:
     )
     timebounds = _read(DATA / f"{case}_timebounds.csv.gz")
     timepoints = _read(DATA / f"{case}_timepoints.csv.gz")
-    model = setup_model(
-        config,
-        _inputs(config, timebounds, timepoints),
-        _time_axis(timebounds),
-    ).run()
+    model = stages.run_fair(
+        config, _inputs(config, timebounds, timepoints), _time_axis(timebounds)
+    )
     return Run(config, timebounds, timepoints, model.timeseries())
 
 
@@ -276,7 +276,7 @@ def test_prescribed_concentration_matches_modelled(gas: str) -> None:
     variable, unit = naming.prescribed_variable(entry)
     inputs[variable] = (run.rscm(variable), unit)
 
-    outputs = setup_model(config, inputs, run.time_axis).run().timeseries()
+    outputs = stages.run_fair(config, inputs, run.time_axis).timeseries()
 
     emissions = naming.emissions(gas)
     inverse = naming.inverse_emissions(gas)
@@ -404,11 +404,11 @@ def test_scale_prescribed_forcing_matches_scaled_inputs() -> None:
         values, unit = unscaled[variable]
         scaled[variable] = (values * scale, unit)
 
-    model = setup_model(
+    model = stages.run_fair(
         run.config, unscaled, run.time_axis, scale_prescribed_forcing=True
-    ).run()
+    )
 
-    expected = setup_model(run.config, scaled, run.time_axis).run()
+    expected = stages.run_fair(run.config, scaled, run.time_axis)
     _assert_same_timeseries(model, expected, skip=scales)
 
 
@@ -419,27 +419,28 @@ def test_template_members_differ_in_forcing_scale() -> None:
     other = copy.deepcopy(run.config)
     volcanic = next(s for s in other["species"] if s["type"] == "volcanic")
     volcanic["forcing_scale"] = 1.25 * volcanic["forcing_scale"]
-    setups = [
-        setup_model(config, inputs, run.time_axis, scale_prescribed_forcing=True)
+    structures = [
+        {"config": config, "time_axis": run.time_axis, "scale_prescribed_forcing": True}
         for config in (run.config, other)
     ]
-    first = setups[0]
-    collection = first.collection()
-    template = first.spec.compile(run.time_axis, PrescribedLayout.of(collection))
-    scenario = template.prepare(collection)
+    compiled = compile_scenarios(adapter, structures[0], {"s": inputs}, run.time_axis)
+    template, scenario = compiled.template, compiled.scenarios["s"]
 
-    for member in setups:
-        assert member.spec.initial_values == first.spec.initial_values
-        aggregation = member.spec.components["ForcingAggregation"].build()
+    expected = []
+    for structure in structures:
+        spec = adapter.spec(structure)
+        assert spec.initial_values == compiled.spec.initial_values
+        aggregation = spec.components["ForcingAggregation"].build()
         model = template.instantiate(
             scenario, Patch({"ForcingAggregation": aggregation})
         )
         model.run()
-        _assert_same_timeseries(model, member.run())
+        expected.append(rscm.run_one(adapter, structure, inputs, run.time_axis))
+        _assert_same_timeseries(model, expected[-1])
     volcanic_forcing = naming.forcing(volcanic)
     first_forcing, second_forcing = (
-        np.asarray(member.run().timeseries()[volcanic_forcing].values())
-        for member in setups
+        np.asarray(member.timeseries()[volcanic_forcing].values())
+        for member in expected
     )
     assert not np.array_equal(first_forcing, second_forcing)
 
@@ -496,7 +497,7 @@ def test_first_prescribed_forcing() -> None:
     values, unit = inputs[naming.prescribed_forcing(solar)]
     inputs[naming.prescribed_forcing(solar)] = (np.r_[0.3, values[1:]], unit)
 
-    outputs = setup_model(run.config, inputs, run.time_axis).run().timeseries()
+    outputs = stages.run_fair(run.config, inputs, run.time_axis).timeseries()
 
     for variable in (
         naming.forcing(solar),
@@ -562,7 +563,7 @@ def test_from_fair() -> None:
     config, inputs, time_axis = from_fair(f)
 
     assert config["options"] == run.config["options"]
-    outputs = setup_model(config, inputs, time_axis).run().timeseries()
+    outputs = stages.run_fair(config, inputs, time_axis).timeseries()
     for variable, column in (
         (names.SURFACE_AIR_TEMPERATURE_CHANGE, "temperature|0"),
         (names.ERF, "forcing_sum"),
@@ -573,14 +574,16 @@ def test_from_fair() -> None:
         assert_close(series.values(), run.fair(column), variable)
 
 
-def test_setup_names_each_linear_forcing() -> None:
+def test_spec_names_each_linear_forcing() -> None:
     run = load("ssp245")
     inputs = _inputs(run.config, run.timebounds, run.timepoints)
-    setup = setup_model(run.config, inputs, run.time_axis)
+    spec = adapter.spec({"config": run.config, "time_axis": run.time_axis})
 
-    linear = [n for n in setup.spec.components if n.startswith("LinearForcing[")]
+    linear = [n for n in spec.components if n.startswith("LinearForcing[")]
     assert len(set(linear)) == 6
-    assert all(i.supplied for i in setup.prescribed_inputs())
+    data = stages.collection(adapter.inputs(spec, inputs))
+    builder = spec.builder(run.time_axis).with_prescribed_collection(data)
+    assert all(i.supplied for i in builder.prescribed_inputs())
 
 
 def test_climate_udeb_smoke() -> None:

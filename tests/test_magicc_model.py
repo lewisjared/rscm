@@ -6,10 +6,12 @@ import math
 import numpy as np
 import pandas as pd
 import pytest
+import stages
 
+import rscm
 from rscm._lib.magicc import N2OChemistryBuilder
-from rscm.core import TimeAxis
-from rscm.magicc import concentration_driven, emissions_driven, full, model
+from rscm.core import GridType, TimeAxis
+from rscm.magicc import concentration_driven, emissions_driven, full, magicc7, model
 from rscm.names import (
     EFFICACY_ADJUSTED_ERF,
     ERF,
@@ -47,6 +49,35 @@ def translated(emissions, input_files):
     return full.from_magicc7(
         TimeAxis.from_values(YEARS), emissions, input_files=input_files
     )
+
+
+def _translate(emissions, input_files, **options):
+    """The translated configuration, its inputs and their layout."""
+    time_axis = TimeAxis.from_values(YEARS)
+    structure = stages.magicc7_structure(
+        time_axis, emissions, input_files=input_files, **options
+    )
+    config, translation = full.translate_configuration(**structure)
+    inputs = full.translate_inputs(translation, emissions)
+    return config, inputs, full.input_layout(translation)
+
+
+@pytest.fixture(scope="module")
+def configured(emissions, input_files):
+    return _translate(emissions, input_files)
+
+
+def instantiate(config, inputs, layout, driven=emissions_driven):
+    """The unrun model of a configuration, through the template stages."""
+    time_axis = TimeAxis.from_values(YEARS)
+    spec = driven.spec(config, layout)
+    return stages.instantiate(spec, model.prescribe(spec, inputs, time_axis), time_axis)
+
+
+def run(config, inputs, layout, driven=emissions_driven):
+    member = instantiate(config, inputs, layout, driven)
+    member.run()
+    return member
 
 
 def setup_issues(config, inputs, years=YEARS):
@@ -168,12 +199,15 @@ def test_check_axis_needs_whole_annual_years(years):
 
 def test_concentration_driven_follows_prescribed_concentrations(emissions, input_files):
     time_axis = TimeAxis.from_values(YEARS)
-    config, inputs = full.from_magicc7(
+    structure = stages.magicc7_structure(
         time_axis, emissions, input_files=input_files, concentration_driven=True
     )
+    spec = magicc7.spec(structure)
+    inputs = full.translate_inputs(spec.translation, emissions)
 
-    assert config["components"]["CO2Budget"]["concentration_switch_year"] == math.inf
-    model = concentration_driven.setup_model(config, inputs, time_axis).run()
+    budget = spec.components["CO2Budget"].parameters
+    assert budget["concentration_switch_year"] == math.inf
+    model = rscm.run_one(magicc7, structure, emissions, time_axis)
     for gas in ("CO2", "CH4", "N2O", "CFC11"):
         name = f"Atmospheric Concentrations|{gas}"
         np.testing.assert_array_equal(
@@ -183,9 +217,8 @@ def test_concentration_driven_follows_prescribed_concentrations(emissions, input
         )
 
 
-def test_setup_model_uses_rust_forcing_agent_defaults(translated):
-    config, inputs = translated
-    time_axis = TimeAxis.from_values(YEARS)
+def test_forcing_aggregation_uses_rust_agent_defaults(configured):
+    config, inputs, layout = configured
     agents = copy.deepcopy(config["components"]["ForcingAggregation"]["agents"])
     for agent in agents:
         if agent["variable"] == f"{ERF}|CO2":
@@ -200,10 +233,8 @@ def test_setup_model_uses_rust_forcing_agent_defaults(translated):
         },
     }
 
-    expected = emissions_driven.setup_model(config, inputs, time_axis).run()
-    actual = emissions_driven.setup_model(
-        {**config, "components": components}, inputs, time_axis
-    ).run()
+    expected = run(config, inputs, layout)
+    actual = run({**config, "components": components}, inputs, layout)
     np.testing.assert_array_equal(
         actual.timeseries().get_timeseries_by_name(ERF).values(),
         expected.timeseries().get_timeseries_by_name(ERF).values(),
@@ -258,7 +289,7 @@ def test_run_all_matches_running_each_setup(translated):
 
 def test_ipcctar_runs_from_an_initial_co2_below_the_olbl_range(emissions, input_files):
     time_axis = TimeAxis.from_values(YEARS)
-    config, inputs = full.from_magicc7(
+    structure = stages.magicc7_structure(
         time_axis,
         emissions,
         input_files=input_files,
@@ -267,22 +298,20 @@ def test_ipcctar_runs_from_an_initial_co2_below_the_olbl_range(emissions, input_
         initial_concentrations={"CO2": 179.0},
     )
 
-    model = concentration_driven.setup_model(config, inputs, time_axis).run()
+    model = rscm.run_one(magicc7, structure, emissions, time_axis)
     forcing = model.timeseries().get_timeseries_by_name(f"{ERF}|CO2").values()
 
     assert np.isfinite(forcing[1:]).all()
 
 
-def test_run_fails_past_the_maximum_temperature(translated):
-    config, inputs = translated
+def test_run_fails_past_the_maximum_temperature(configured):
+    config, inputs, layout = configured
     climate = {**config["components"]["ClimateUDEB"], "maximum_temperature": 0.1}
     components = {**config["components"], "ClimateUDEB": climate}
-    setup = emissions_driven.setup_model(
-        {**config, "components": components}, inputs, TimeAxis.from_values(YEARS)
-    )
+    member = instantiate({**config, "components": components}, inputs, layout)
 
     with pytest.raises(RuntimeError, match=r"above the maximum_temperature of 0\.1 K"):
-        setup.run()
+        member.run()
 
 
 @pytest.fixture(scope="module")
@@ -292,11 +321,8 @@ def fgas_emitted(emissions, input_files):
     emitted = emissions | {
         species: np.linspace(5.0, 50.0, n) for species in ("HFC152a", "HFC134a", "CF4")
     }
-    return full.from_magicc7(
-        TimeAxis.from_values(YEARS),
-        emitted,
-        input_files=input_files,
-        parameters={"fgas_switchfromconc2emis_year": 1750},
+    return _translate(
+        emitted, input_files, parameters={"fgas_switchfromconc2emis_year": 1750}
     )
 
 
@@ -311,10 +337,9 @@ def _fgas_agent(config):
     return next(a for a in agents if a["variable"] == ERF_F_GASES)
 
 
-def _first_bound(config, inputs):
+def _first_bound(config, inputs, layout):
     """First and second rows of the efficacy-adjusted ERF and each F-gas ERF."""
-    setup = emissions_driven.setup_model(config, inputs, TimeAxis.from_values(YEARS))
-    timeseries = setup.run().timeseries()
+    timeseries = run(config, inputs, layout).timeseries()
     names = [EFFICACY_ADJUSTED_ERF, ERF_F_GASES, *_fgas_agent(config)["sum_of"]]
     return {
         name: np.asarray(timeseries.get_four_box_timeseries_by_name(name).values())[:2]
@@ -323,8 +348,8 @@ def _first_bound(config, inputs):
 
 
 def test_fgas_forcing_starts_from_the_first_step(fgas_emitted):
-    config, inputs = fgas_emitted
-    rows = _first_bound(config, inputs)
+    config, inputs, layout = fgas_emitted
+    rows = _first_bound(config, inputs, layout)
 
     assert "initial_forcing" not in config
     assert np.all(rows[ERF_F_GASES][0] != 0.0)
@@ -334,37 +359,37 @@ def test_fgas_forcing_starts_from_the_first_step(fgas_emitted):
 
 
 def test_first_fgas_forcing_follows_the_forcing_scale(fgas_emitted):
-    config, inputs = fgas_emitted
+    config, inputs, layout = fgas_emitted
     scaled = _with(config, "HalocarbonChemistry", fgas_forcing_scale=2.0)
 
-    actual = _first_bound(scaled, inputs)
+    actual = _first_bound(scaled, inputs, layout)
 
     np.testing.assert_array_equal(actual[ERF_F_GASES][0], actual[ERF_F_GASES][1])
-    first = _first_bound(config, inputs)[EFFICACY_ADJUSTED_ERF][0]
+    first = _first_bound(config, inputs, layout)[EFFICACY_ADJUSTED_ERF][0]
     assert not np.array_equal(actual[EFFICACY_ADJUSTED_ERF][0], first)
 
 
 def test_given_initial_forcing_overrides_the_first_step(fgas_emitted):
-    config, inputs = fgas_emitted
+    config, inputs, layout = fgas_emitted
     zero = {**config, "initial_forcing": {ERF_F_GASES: [0.0] * 4}}
 
-    actual = _first_bound(zero, inputs)
+    actual = _first_bound(zero, inputs, layout)
 
     for name in [ERF_F_GASES, *_fgas_agent(config)["sum_of"]]:
         np.testing.assert_array_equal(actual[name][0], 0.0, err_msg=name)
-    first = _first_bound(config, inputs)[EFFICACY_ADJUSTED_ERF][0]
+    first = _first_bound(config, inputs, layout)[EFFICACY_ADJUSTED_ERF][0]
     assert not np.array_equal(actual[EFFICACY_ADJUSTED_ERF][0], first)
 
 
 def test_v8_fgas_split_follows_the_global_pattern(fgas_emitted):
-    config, inputs = fgas_emitted
+    config, inputs, layout = fgas_emitted
     v8 = full.v8_fgas_split(config)
     pattern = np.asarray(
         config["components"]["HalocarbonChemistry"]["fgas_regions"]["regional_pattern"]
     )
 
-    first_bound, first_step = _first_bound(v8, inputs)[ERF_F_GASES]
-    magicc7 = _first_bound(config, inputs)[ERF_F_GASES][1]
+    first_bound, first_step = _first_bound(v8, inputs, layout)[ERF_F_GASES]
+    magicc7 = _first_bound(config, inputs, layout)[ERF_F_GASES][1]
 
     assert v8["initial_forcing"] == {ERF_F_GASES: [0.0] * 4}
     np.testing.assert_array_equal(first_bound, 0.0)
@@ -372,27 +397,26 @@ def test_v8_fgas_split_follows_the_global_pattern(fgas_emitted):
     assert not np.array_equal(first_step, magicc7)
 
 
-def test_natural_n2o_in_balance_holds_the_starting_concentration(translated):
-    config, inputs = translated
+def test_natural_n2o_in_balance_holds_the_starting_concentration(configured):
+    config, inputs, layout = configured
     start = config["initial_values"][N2O_CONCENTRATION]
     first_step = float(inputs["Emissions|N2O"][0][0])
     emissions = _with(config, "N2OChemistry", concentration_switch_year=None)
     inputs = {k: v for k, v in inputs.items() if k != prescribed(N2O_CONCENTRATION)}
+    layout = {k: v for k, v in layout.items() if k in inputs}
 
     natural = N2OChemistryBuilder.from_parameters(
         emissions["components"]["N2OChemistry"]
     ).natural_emissions_in_balance(start, first_step)
     balanced = _with(emissions, "N2OChemistry", natural_emissions=natural)
-    model = emissions_driven.setup_model(
-        balanced, inputs, TimeAxis.from_values(YEARS)
-    ).run()
+    model = run(balanced, inputs, layout)
     concentration = model.timeseries().get_timeseries_by_name(N2O_CONCENTRATION)
 
     assert concentration.values()[1] == pytest.approx(start, rel=1e-14)
 
 
-def test_natural_n2o_in_balance_follows_the_lifetime(translated):
-    config, _ = translated
+def test_natural_n2o_in_balance_follows_the_lifetime(configured):
+    config, _, _ = configured
     n2o = config["components"]["N2OChemistry"]
     shorter = {**n2o, "initial_n2o_lifetime": n2o["initial_n2o_lifetime"] / 2}
 
@@ -407,10 +431,9 @@ def test_natural_n2o_in_balance_follows_the_lifetime(translated):
 def test_nitrogen_deposition_from_emissions_matches_a_prescribed_deposition(
     emissions, input_files, bugs
 ):
-    time_axis = TimeAxis.from_values(YEARS)
     parameters = {"ncycle_apply": 1, "ncycle_apply_ndep_from_emis": 1}
-    config, inputs = full.from_magicc7(
-        time_axis, emissions, parameters=parameters, input_files=input_files, bugs=bugs
+    config, inputs, layout = _translate(
+        emissions, input_files, parameters=parameters, bugs=bugs
     )
     nitrogen = config["components"]["TerrestrialCarbon"]["nitrogen"]
     deposition = nitrogen["deposition_from_emissions"]
@@ -434,22 +457,22 @@ def test_nitrogen_deposition_from_emissions_matches_a_prescribed_deposition(
         **inputs,
         NITROGEN_FLUX_DEPOSITION: (prescribed_deposition, "Gt N/yr"),
     }
+    file_layout = {**layout, NITROGEN_FLUX_DEPOSITION: ("Gt N/yr", GridType.Scalar)}
 
-    def pool(config, inputs):
-        model = emissions_driven.setup_model(config, inputs, time_axis).run()
+    def pool(config, inputs, layout):
+        model = run(config, inputs, layout)
         return model.timeseries().get_timeseries_by_name("Nitrogen Pool").values()
 
     assert NITROGEN_FLUX_DEPOSITION not in inputs
     assert deposition["include_nh3_counted_twice"] == (bugs == "7.5.3")
-    np.testing.assert_array_equal(pool(config, inputs), pool(file_driven, file_inputs))
+    np.testing.assert_array_equal(
+        pool(config, inputs, layout), pool(file_driven, file_inputs, file_layout)
+    )
 
 
 def test_nitrogen_deposition_follows_the_land_fraction(emissions, input_files):
-    time_axis = TimeAxis.from_values(YEARS)
     parameters = {"ncycle_apply": 1, "ncycle_apply_ndep_from_emis": 1}
-    config, inputs = full.from_magicc7(
-        time_axis, emissions, parameters=parameters, input_files=input_files
-    )
+    config, inputs, layout = _translate(emissions, input_files, parameters=parameters)
     nitrogen = config["components"]["TerrestrialCarbon"]["nitrogen"]
     halved = _with(
         config,
@@ -464,7 +487,7 @@ def test_nitrogen_deposition_follows_the_land_fraction(emissions, input_files):
     )
 
     def pool(config):
-        model = emissions_driven.setup_model(config, inputs, time_axis).run()
+        model = run(config, inputs, layout)
         return model.timeseries().get_timeseries_by_name("Nitrogen Pool").values()
 
     assert not np.array_equal(pool(config)[1:], pool(halved)[1:])
@@ -478,8 +501,8 @@ def _nitrate_agent(config):
     return next(a for a in agents if a["variable"] == NITRATE_FOSSIL)
 
 
-def test_nitrate_agent_keeps_its_pattern_without_a_pattern_year(translated):
-    config, inputs = translated
+def test_nitrate_agent_keeps_its_pattern_without_a_pattern_year(configured):
+    config, inputs, layout = configured
     nitrate = copy.deepcopy(config["components"]["NitrateCloudForcing"])
     nitrate["nitrate"]["efficacy_pattern_year"] = None
     without_year = _with(config, "NitrateCloudForcing", **nitrate)
@@ -488,10 +511,7 @@ def test_nitrate_agent_keeps_its_pattern_without_a_pattern_year(translated):
     configured = {**without_year, "components": components}
 
     def forcing(config):
-        setup = emissions_driven.setup_model(
-            config, inputs, TimeAxis.from_values(YEARS)
-        )
-        timeseries = setup.run().timeseries()
+        timeseries = run(config, inputs, layout).timeseries()
         return timeseries.get_four_box_timeseries_by_name(
             EFFICACY_ADJUSTED_ERF
         ).values()
@@ -501,10 +521,12 @@ def test_nitrate_agent_keeps_its_pattern_without_a_pattern_year(translated):
     assert not np.array_equal(forcing(without_year), forcing(config))
 
 
-def test_initial_forcing_of_an_agent_with_a_run_pattern_is_unsupported(translated):
-    config, inputs = translated
+def test_initial_forcing_of_an_agent_with_a_run_pattern_is_unsupported(configured):
+    config, _, layout = configured
     given = {**config, "initial_forcing": {NITRATE_FOSSIL: [-0.1] * 4}}
 
-    issues = setup_issues(given, inputs)
+    with pytest.raises(InputValidationError) as error:
+        emissions_driven.spec(given, layout)
+    issues = {(i.kind, i.location) for i in error.value.issues}
 
     assert (IssueKind.UNSUPPORTED, f"initial_forcing.{NITRATE_FOSSIL}") in issues

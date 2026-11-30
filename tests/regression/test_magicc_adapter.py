@@ -28,15 +28,7 @@ if TYPE_CHECKING:
 ADAPTER: Adapter = magicc7
 
 
-def structure(run: full_run.FullRun, **extra: Any) -> dict[str, Any]:
-    kwargs = {
-        "time_axis": run.time_axis,
-        "parameters": run.parameters,
-        "convention": Convention.MAGICC7,
-        **extra,
-    }
-    natural = magicc7.natural_emissions(kwargs, full_run.magicc7_emissions(run))
-    return {**kwargs, "natural_emissions": natural}
+structure = full_run.magicc7_structure
 
 
 def translated(run: full_run.FullRun, **kwargs: Any) -> ModelSetup:

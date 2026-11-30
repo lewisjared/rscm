@@ -5,6 +5,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+import stages
 
 from rscm.component import Component, Input, Output
 from rscm.core import (
@@ -64,7 +65,7 @@ def values(model: Any, name: str) -> list[float]:
 
 
 def test_instances_of_one_type_couple_independently():
-    model = spec(Lag("Energy", into=["Before"])).bind({}, AXIS).run()
+    model = stages.run(spec(Lag("Energy", into=["Before"])), {}, AXIS)
 
     assert values(model, "Now Energy")[1:] == [1.0, 2.0, 3.0]
     assert values(model, "Before Energy")[1:] == pytest.approx([0.0, 1e-3, 2e-3])
@@ -77,7 +78,7 @@ def test_instances_of_one_type_couple_independently():
 
 
 def test_a_lag_into_several_labels_lags_each():
-    model = spec(Lag("Energy", into=["Now", "Before"])).bind({}, AXIS).run()
+    model = stages.run(spec(Lag("Energy", into=["Now", "Before"])), {}, AXIS)
 
     assert values(model, "Now Energy")[1:] == [0.0, 1.0, 2.0]
     assert str(Lag("Energy", into=["Now", "Before"])) == "Energy -> Now, Before"
@@ -91,7 +92,7 @@ def test_lag_into_takes_a_sequence_of_labels():
 
 def test_a_lag_names_a_label_not_a_type():
     with pytest.raises(ValueError, match='no component labelled "Reader"'):
-        spec(Lag("Energy", into=["Reader"])).bind({}, AXIS).build()
+        stages.instantiate(spec(Lag("Energy", into=["Reader"])), {}, AXIS)
 
 
 def test_duplicate_labels_fail_to_build():

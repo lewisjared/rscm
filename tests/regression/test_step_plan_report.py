@@ -2,21 +2,26 @@
 
 import json
 
+import stages
+
 from regression import full_run
 from regression.test_order_independence import _input_files
-from rscm.magicc import emissions_driven, full
+from rscm.magicc import magicc7
 from rscm.names import SURFACE_AIR_TEMPERATURE_CHANGE
 
 
 def _magicc7():
     run = full_run.load()
-    config, inputs = full.from_magicc7(
-        run.time_axis,
-        full_run.emissions(run),
-        parameters=run.parameters,
-        input_files=_input_files(),
+    emissions = full_run.emissions(run)
+    spec = magicc7.spec(
+        stages.magicc7_structure(
+            run.time_axis,
+            emissions,
+            parameters=run.parameters,
+            input_files=_input_files(),
+        )
     )
-    return emissions_driven.setup_model(config, inputs, run.time_axis).build()
+    return stages.instantiate(spec, magicc7.inputs(spec, emissions), run.time_axis)
 
 
 def test_magicc7_reports_each_global_reader_of_regional_temperature():
