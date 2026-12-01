@@ -1,3 +1,243 @@
+## rscm 0.10.0 (2026-12-01)
+
+### ⚠️ Breaking Changes ⚠️
+
+- `TimeseriesCollection.get_timeseries_by_name`, `get_four_box_timeseries_by_name`
+  and `get_hemispheric_timeseries_by_name` raise `TypeError` for a variable on another grid
+  instead of returning `None`.
+  Index the collection, `collection[name]`, to get a series on any grid.
+
+  The grids' `region_names()` use MAGICC7's output labels, which `rscm.interop` writes:
+  `World` for the scalar grid,
+  `World|Northern Hemisphere` and `World|Southern Hemisphere` for the hemispheric grid,
+  and `World|Northern Hemisphere|Ocean`, `World|Northern Hemisphere|Land`, `World|Southern Hemisphere|Ocean`
+  and `World|Southern Hemisphere|Land` for the four-box grid. ([#242](https://github.com/lewisjared/rscm/pull/242))
+- Moved MAGICC7 preparation that depends on parameters from the MAGICC7 translation into the components,
+  so a parameter changed on a built spec or configuration takes effect without translating again.
+
+  - `ClimateUDEB`'s `subannual_forcing` gained `regional_pattern_years` and `initial_erf_2xco2`.
+    It derives the regional pattern from the scaled forcing and, when `internal_efficacy` is unset,
+    the first-years internal efficacy from LAMCALC.
+    `rscm.magicc.prescribed.volcanic_pattern` and `rscm.magicc.prescribed.solar` were removed.
+  - `ClimateUDEB`'s `upwelling_threshold_temperature_sh` is optional,
+    and follows the northern threshold when unset.
+  - `ForcingAgent` gained `scale`, a factor on the input before the efficacy.
+    `rscm.magicc.full.translate_configuration` sets it to `rf_solar_scale` for solar forcing,
+    so the `Effective Radiative Forcing|Solar` input is now unscaled.
+    Solar inputs saved by rscm 0.9 or earlier are already scaled and would be scaled twice,
+    so regenerate them.
+  - `CH4Oxidation` takes `soil_lifetime`, `stratospheric_lifetime` and `tropospheric_cl_lifetime`
+    in place of `non_oh_lifetime`.
+    `HalocarbonChemistry` takes `initial_ch4_lifetime` and the three `ch4_*_lifetime` parameters
+    in place of `initial_ch4_oh_lifetime`.
+  - `CH4Oxidation` sets its initial CH4 burdens itself unless the configuration sets them.
+    Configured fossil, biosphere or permafrost burdens are taken out of the natural burden.
+  - `TerrestrialCarbon` gained `include_temperature_feedback`, which `co2_tempfeedback_switch` sets.
+  - Feedback start years outside the run are no longer moved into it,
+    because the components already treat them as the run's first or last year.
+
+  ([#244](https://github.com/lewisjared/rscm/pull/244))
+- The MAGICC7 translation no longer runs a two-year model to set the F-gas forcing at the first time bound.
+  It is now calculated from HalocarbonChemistry's first step when the model is built,
+  so it follows parameters changed on the configuration.
+  Configurations no longer carry an F-gas entry in `initial_forcing`.
+
+  With `ncycle_apply_ndep_from_emis`, `TerrestrialCarbon` now calculates nitrogen deposition
+  from the NOx and NH3 emissions through its new `nitrogen.deposition_from_emissions` parameters.
+  `rscm.magicc.full.nitrogen_inputs` now returns those emissions with their units instead of the deposition,
+  and its `bugs` argument moved to `rscm.magicc.full.nitrogen_parameters`. ([#245](https://github.com/lewisjared/rscm/pull/245))
+- Moved MAGICC7 aerosol, land-use and BC on snow preparation that depends on parameters into the components,
+  so the AR6 ensemble's aerosol parameters take effect when changed on a built configuration.
+
+  - `ForcingAgent` gained `harmonisation`, `sum_of_scale_from`, `spreading_pattern`, `constant_after_year`,
+    `relative_to_year`, `pattern_terms` and `pattern_year`.
+    `rscm.magicc.full.translate_configuration` uses them for the direct SOx, BC and OC, mineral dust,
+    land-use and BC on snow agents,
+    so their `Effective Radiative Forcing|...` inputs are now unscaled,
+    and their regional patterns come from the scaled forcing in `rf_regions_normyear`.
+  - `ForcingAggregationBuilder.aggregate` takes the prescribed inputs and time axis,
+    which harmonised, held and relative agents read.
+    `variable_scales` and `variable_box_forcing` give the scales and scaled box forcing.
+  - Added the `NitrateCloudForcing` component, required by the MAGICC models.
+    It calculates nitrate and cloud albedo forcing in the run from emissions and the
+    `Optical Thickness|...` inputs, which `full.nitrate_cloud_inputs` provides.
+    `full.prescribed_forcing` no longer returns them.
+    `rscm.magicc.prescribed.nitrate`, `nitrate_pattern` and `cloud_albedo` were removed.
+  - Removed `AerosolDirectBuilder` and `AerosolIndirectBuilder` and their parameters.
+    These simplified stand-ins were not part of the MAGICC models,
+    and `NitrateCloudForcing` replaces the cloud albedo one.
+
+  ([#246](https://github.com/lewisjared/rscm/pull/246))
+- `rscm.magicc.model.spec` now rejects an `initial_forcing` entry for the fossil nitrate agent
+  when `nitrate.efficacy_pattern_year` is set, because the run sets its pattern. ([#268](https://github.com/lewisjared/rscm/pull/268))
+- With `scale_prescribed_forcing`, FaIR models now keep prescribed forcing inputs unscaled
+  and `ForcingAggregation` applies each species' `forcing_scale`.
+  `ForcingAggregation` agents now take a `scale` on their prescribed input.
+  `rscm.fair.initial_values` no longer holds the first forcing, total, subtotals,
+  stochastic forcing or energy imbalance,
+  which `ForcingAggregation` and `EnergyBalance` now set in their initialise hooks.
+  `rscm.fair.config.forcing_subtotals` was removed.
+  First-step totals may change in the last bits, because the hooks sum in agent order. ([#286](https://github.com/lewisjared/rscm/pull/286))
+- `ClimateUDEB` with `include_regional_forcing` now also reads `Effective Radiative Forcing`,
+  whose first value sets the first heat uptake, so a standalone model needs it prescribed. ([#290](https://github.com/lewisjared/rscm/pull/290))
+- Removed the old entry points, so packaged models run through their adapters, `rscm.run_one`
+  and `rscm.run_ensemble`.
+
+  - `rscm.spec.ModelSetup`, `ModelSpec.bind` and `rscm.spec.diff` were removed.
+    `ModelSpec.describe()` and `ModelSpec.diff(other)` replace the summary and diff,
+    without the time axis or prescribed data.
+    `rscm.spec.collection(prescribed)` replaces `spec.bind(prescribed, time_axis).collection()`.
+  - `rscm.spec.run_all` and `rscm.core.run_builders` were removed. Use `rscm.run_ensemble`.
+  - `rscm.magicc.emissions_driven.setup_model`, `concentration_driven.setup_model`, `rscm.magicc.model.setup`
+    and `rscm.fair.setup_model` were removed.
+    Pass the `rscm.magicc.magicc7` or `rscm.fair.adapter` adapter to `rscm.run_one`,
+    which calls its `spec` and `inputs`.
+  - `rscm.magicc.from_magicc7` and `rscm.magicc.full.from_magicc7` were removed.
+    Use `rscm.magicc.magicc7.spec` and `inputs`,
+    or `full.translate_configuration`, `full.translate_inputs`, `full.input_layout` and `full.natural_emissions`
+    for the plain configuration and inputs.
+  - `rscm.calibrate.ModelRunner` was renamed `FunctionRunner`, and its `model_factory` argument `function`.
+    `DefaultModelRunner` was removed from `rscm-calibrate`. The Rust `ModelRunner` trait stays.
+  - `rscm_core::model::run_each`, `build_and_run` and `Pool::map_each` were removed.
+    Use `build_models` and `run_models`.
+
+  ([#302](https://github.com/lewisjared/rscm/pull/302))
+
+### Features
+
+- Added `rscm.interop`, which converts timeseries on every grid to and from pandas and xarray,
+  see [Pandas and xarray](interop.md).
+
+  - `TimeseriesCollection.to_dataframe()` returns a wide DataFrame indexed by `variable`, `unit` and `region`,
+    and `to_xarray()` an xarray Dataset. `TimeseriesCollection.from_dataframe` and `from_xarray` read them back,
+    keeping the time axis, interpolation strategies and grid weights.
+  - `rscm.interop.to_inputs` and `from_inputs` convert a DataFrame or collection
+    to and from the `(values, unit)` inputs
+    that `rscm.magicc.model.prescribe` and `rscm.fair.adapter.inputs` take.
+  - `FourBoxTimeseries` and `HemisphericTimeseries` gained `global_mean()`, `grid`, `interpolation_strategy`,
+    `interpolate_into()` and a `grid` keyword to set their weights.
+    `Timeseries` gained `interpolate_into()`, and `Timeseries.from_values` takes a `unit`.
+  - `TimeseriesCollection` iterates over the names of the series on every grid.
+  - xarray is installed with the new `xarray` extra.
+
+  ([#242](https://github.com/lewisjared/rscm/pull/242))
+- Added `N2OChemistryBuilder.natural_emissions_in_balance`,
+  which gives the natural N2O emissions that hold the starting concentration over the first step,
+  as MAGICC v8 can.
+
+  Added `rscm.magicc.full.v8_fgas_split`, which switches a configuration to MAGICC v8's F-gas forcing split. ([#245](https://github.com/lewisjared/rscm/pull/245))
+- Added `ModelBuilder::compile`, which plans a model once into a `Template`.
+  `Template::prepare` converts prescribed data into a `Scenario`,
+  and `Template::instantiate` makes a model from a scenario and a `Patch` of replacement components
+  and initial values, so ensemble members skip the planning a full build repeats.
+  `ModelBuilder::with_prescribed_layout` declares the prescribed variables' units and grids without their data. ([#260](https://github.com/lewisjared/rscm/pull/260))
+- Added `ModelBuilder.compile`, `Template`, `Scenario`, `Patch` and `PrescribedLayout` to the Python API,
+  and `ModelSpec.compile`.
+  A template compiled once prepares a scenario's prescribed data once,
+  then instantiates each ensemble member with a patch of replacement components and initial values.
+  `Model.reset` returns a member to its first step for another scenario and patch, reusing its storage.
+  `Template.restore` and `Template.branch` make a member from a record without compiling again. ([#261](https://github.com/lewisjared/rscm/pull/261))
+- Added `ParameterSpace` and `Template::patch` in Rust.
+  A parameter space maps each parameter name to fields of a template's components,
+  so a member's parameters are set by name without building replacement components. ([#262](https://github.com/lewisjared/rscm/pull/262))
+- Added `Template::restore` and `Template::branch`, which make a model from a record without compiling it again.
+  They fail, naming the difference, unless the record has the template's components, time axis
+  and prescribed layout.
+  `Model::restore` and `Model::branch` now go through them. ([#263](https://github.com/lewisjared/rscm/pull/263))
+- Added `Model::reset` in Rust,
+  which returns a model to its first step for another scenario and patch while reusing its storage.
+  Members of a template now share their scenario's prescribed data instead of copying it. ([#264](https://github.com/lewisjared/rscm/pull/264))
+- Added initialise hooks,
+  which let a component set its own initial values when a model is built or a template member is instantiated.
+  A component lists the variables in `initialised_variables` and sets them in `initialise`.
+  Configured and prescribed values still win.
+  `CH4Oxidation` now sets its initial CH4 burdens this way, so they follow a patched component. ([#265](https://github.com/lewisjared/rscm/pull/265))
+- Initialise hooks can now read the full prescribed series of an input with `InitialValues::prescribed`
+  and `InitialValues::prescribed_four_box`.
+  `NitrateCloudForcing` uses this to write MAGICC's nitrate pattern
+  as `Normalised Effective Radiative Forcing|Aerosols|Direct Effect|NO3`
+  when `nitrate.efficacy_pattern_year` is set.
+  `ForcingAggregation` agents take a `pattern_variable`, which `full.forcing_agents` sets on the nitrate agent,
+  so each template member sets its own nitrate pattern without a Python step.
+  With `nitrate.efficacy_pattern_year` unset, `rscm.magicc.model.spec` drops the agent's `pattern_variable`,
+  so the agent keeps its `regional_pattern`. ([#268](https://github.com/lewisjared/rscm/pull/268))
+- Added `rscm.core.run_ensemble`, the template-level runner under `rscm.run_ensemble`, which runs every scenario
+  and patch of a template in parallel with the GIL released.
+  It returns an `EnsembleOutput` holding the named outputs as a dense (scenario, member, variable, time) array,
+  with each failed member recorded rather than stopping the others. ([#287](https://github.com/lewisjared/rscm/pull/287))
+- Added `ParameterSpace`, `Parameter` and `ParameterKind` to the Python API.
+  `ParameterSpace.patch` makes one member's `Patch` from parameter values by name,
+  and `ParameterSpace.patches` makes one patch per row of a table of values, such as a `DataFrame`.
+  A parameter sets component fields, initial values or both. ([#289](https://github.com/lewisjared/rscm/pull/289))
+- Added `rscm.calibrate.Runner`, which calibrates over a compiled template and a prepared scenario.
+  It patches the template per proposal by the names of Value parameters in a `ParameterSpace`,
+  and runs each batch of proposals in parallel on a thread pool.
+  `EnsembleSampler` and `PointEstimator` accept it in place of a `FunctionRunner`. ([#292](https://github.com/lewisjared/rscm/pull/292))
+- Added `rscm.Adapter`, the interface ensemble runners call to translate a model into a spec,
+  each scenario's inputs, a parameter space and each member's patch.
+  `rscm.magicc.magicc7` is its MAGICC7 implementation.
+  `magicc7.spec` translates a MAGICC7 configuration once, without a scenario,
+  so one compiled template serves every scenario.
+  `magicc7.natural_emissions` calculates the natural CH4 and N2O emissions the spec holds,
+  `magicc7.inputs` translates a scenario's emissions,
+  and `magicc7.parameters` names what a member's patch can change. ([#293](https://github.com/lewisjared/rscm/pull/293))
+- Added `rscm.fair.adapter`, which compiles one FaIR configuration
+  and makes each fair-calibrate posterior member from a patch.
+  `adapter.parameters` names each calibration column as fair-calibrate's CSV does,
+  and `adapter.patches` makes one patch per row of that CSV.
+  A member runs bitwise like a model of its own configuration. ([#294](https://github.com/lewisjared/rscm/pull/294))
+- The MAGICC adapter patches every AR6 parameter from a table.
+  `magicc7.parameters` declares each key of an AR6 member's configuration,
+  and `magicc7.patches` builds every member's patch from a table or DataFrame of MAGICC7 keys. ([#295](https://github.com/lewisjared/rscm/pull/295))
+- Added `rscm.run_ensemble`, which runs a table of members in every scenario through an adapter.
+  It groups members by the values that choose the spec, compiles once per group
+  and runs every member on one thread pool.
+  It returns an `EnsembleResult`, whose `to_xarray` gives a `DataArray` on `scenario`, `member`, `variable`
+  and `time`.
+  `rscm.magicc.magicc7.spec` takes AR6 Structure values by name. ([#296](https://github.com/lewisjared/rscm/pull/296))
+- Added `rscm.run_one`, which runs one member of an adapter's model
+  through the same stages as `rscm.run_ensemble` and returns the model.
+  It takes the member's parameters as one row of the table `run_ensemble` takes.
+  `rscm.calibrate.Runner` also takes an adapter, a structure, one scenario's inputs and a time axis,
+  which it stages as `run_one` does. ([#297](https://github.com/lewisjared/rscm/pull/297))
+
+### Improvements
+
+- `HalocarbonChemistry` now declares its variables in the order it reads and writes them,
+  which makes a full MAGICC7 run about 7% faster with bitwise identical results. ([#249](https://github.com/lewisjared/rscm/pull/249))
+- Started `Effective Radiative Forcing|F-Gases` at the first time bound from the first step
+  when HalocarbonChemistry has `fgas_regions`.
+  It was NaN there before.
+  An initialise hook can solve its first step with `InitialValues::solve_first_step`. ([#288](https://github.com/lewisjared/rscm/pull/288))
+- MAGICC models now set their first forcing and heat uptake in initialise hooks, when each member is built.
+  `Effective Radiative Forcing`, each F-gas species' forcing and the agents configured in `initial_forcing`
+  now have values at the first time bound, where they were NaN.
+  A patched forcing or climate parameter now changes the initial forcing and heat uptake.
+  Runs from the same configuration are otherwise unchanged. ([#290](https://github.com/lewisjared/rscm/pull/290))
+- `rscm.fair.run_ensemble` now runs through `rscm.run_ensemble`,
+  so configurations that differ only in fair-calibrate's calibrated values compile once
+  and each scenario is prepared once per structure.
+  An ensemble of 300 configurations and 3 scenarios ran in 1.31 s rather than 2.74 s.
+  Very small ensembles are slightly slower, because each group has a fixed cost. ([#299](https://github.com/lewisjared/rscm/pull/299))
+
+### Bug Fixes
+
+- Prescribed four-box and hemispheric series in `model.timeseries()` carry the model's grid weights,
+  as modelled series do, rather than the weights they were created with. ([#242](https://github.com/lewisjared/rscm/pull/242))
+- `ClimateUDEBBuilder` now keeps the subannual forcing as given in its serialised parameters
+  and derives its unset regional pattern and internal efficacy when it builds.
+  So a patched climate sensitivity also changes the volcanic forcing's internal efficacy. ([#293](https://github.com/lewisjared/rscm/pull/293))
+- A patched TerrestrialCarbon NPP or deforestation fraction is now normalised
+  as building the component normalises it. ([#295](https://github.com/lewisjared/rscm/pull/295))
+
+### Improved Documentation
+
+- Refreshed the README, guides, notebooks and API docs to match the current release.
+  The Python API section of the docs sidebar now lists every module. ([#243](https://github.com/lewisjared/rscm/pull/243))
+- Moved the MAGICC, FaIR and concepts guides and the notebooks onto `rscm.run_one`, `rscm.run_ensemble`
+  and `rscm.calibrate.Runner`, with a new [MAGICC ensembles](magicc_runs.md#ensembles) section. ([#300](https://github.com/lewisjared/rscm/pull/300))
+
+
 ## rscm 0.9.1 (2026-11-22)
 
 ### Bug Fixes
