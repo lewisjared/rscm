@@ -121,8 +121,8 @@ def main() -> None:
         print(
             f"{threads} threads: setup {setup:.2f} s, "
             f"{evaluations} evaluations in {elapsed:.2f} s "
-            f"({evaluations / elapsed:.0f} runs/s, "
-            f"{cpu / evaluations * 1e3:.1f} CPU ms per run), "
+            f"({evaluations / elapsed:.0f} evaluations/s, "
+            f"{cpu / evaluations * 1e3:.1f} CPU ms per evaluation), "
             f"mean log prob {np.mean(chain.flat_log_probs()[-args.walkers :]):.1f}"
         )
 
