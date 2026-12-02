@@ -10,8 +10,8 @@ use std::collections::HashMap;
 pub struct VariableOutput {
     /// Variable name
     pub name: String,
-    /// Time-indexed values (time -> value)
-    pub values: HashMap<String, f64>,
+    /// Values by time, keyed by [`time_key`]
+    pub values: HashMap<i64, f64>,
 }
 
 impl VariableOutput {
@@ -35,11 +35,9 @@ impl VariableOutput {
     }
 }
 
-/// Convert a time value to a string key for HashMap lookups.
-///
-/// This rounds to a reasonable precision to avoid floating-point comparison issues.
-fn time_key(time: f64) -> String {
-    format!("{:.6}", time)
+/// A time as a map key, rounded to a millionth so nearby floats match.
+pub fn time_key(time: f64) -> i64 {
+    (time * 1e6).round() as i64
 }
 
 /// Model output collection.
@@ -116,6 +114,13 @@ pub trait LikelihoodFn {
     /// - Required times are missing from the model output
     /// - Model output contains NaN or infinite values (indicates model failure)
     fn log_likelihood(&self, output: &ModelOutput, target: &Target) -> Result<f64>;
+
+    /// The last time of model output [`Self::log_likelihood`] reads for `target`,
+    /// or `None` if it may read any time, so runners can stop there.
+    fn last_time(&self, target: &Target) -> Option<f64> {
+        let _ = target;
+        None
+    }
 }
 
 /// Gaussian likelihood function with independent errors.
@@ -235,6 +240,10 @@ impl Default for GaussianLikelihood {
 }
 
 impl LikelihoodFn for GaussianLikelihood {
+    fn last_time(&self, target: &Target) -> Option<f64> {
+        target.time_range().map(|(_, end)| end)
+    }
+
     fn log_likelihood(&self, output: &ModelOutput, target: &Target) -> Result<f64> {
         let mut total_log_l = 0.0;
 
@@ -282,6 +291,16 @@ mod tests {
         assert_eq!(output.get(2020.0), Some(1.2));
         assert_eq!(output.get(2021.0), Some(1.3));
         assert_eq!(output.get(2022.0), None);
+    }
+
+    #[test]
+    fn gaussian_likelihood_reads_up_to_the_last_observation() {
+        let likelihood = GaussianLikelihood::new();
+        let mut target = Target::new();
+        assert_eq!(likelihood.last_time(&target), None);
+        target.add_variable("T").add(2020.0, 1.0, 0.1).unwrap();
+        target.add_variable("OHC").add(2015.0, 1.0, 0.1).unwrap();
+        assert_eq!(likelihood.last_time(&target), Some(2020.0));
     }
 
     #[test]

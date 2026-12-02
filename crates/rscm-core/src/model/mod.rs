@@ -36,10 +36,10 @@ mod tests;
 pub(crate) use builder::RegionValues;
 pub use builder::{check_grid_weights, ModelBuilder, PrescribedInput};
 pub use coupling::{ComponentCoupling, Coupling, CouplingEdge};
-pub use ensemble::{run_ensemble, EnsembleOutput, MemberError};
+pub use ensemble::{run_ensemble, run_members, EnsembleOutput, MemberError, Members};
 pub use initialise::InitialValues;
 pub use parallel::{build_models, run_models, Pool};
-pub use parameters::{Parameter, ParameterKind, ParameterSpace, ParameterTarget};
+pub use parameters::{Parameter, ParameterKind, ParameterSpace, ParameterTarget, Patcher};
 pub use plan::{
     resolve_standalone, Conversion, GridConversion, Read, Step, StepPlan, UnitConversion, Write,
 };

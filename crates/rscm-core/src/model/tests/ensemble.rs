@@ -3,7 +3,10 @@
 use crate::component::{Component, InputState, OutputState, VariableDefinition};
 use crate::errors::{RSCMError, RSCMResult};
 use crate::interpolate::strategies::{InterpolationStrategy, PreviousStrategy};
-use crate::model::{run_ensemble, ModelBuilder, Patch, Pool, Scenario, Template};
+use crate::model::{
+    run_ensemble, run_members, Members, ModelBuilder, Parameter, ParameterKind, ParameterSpace,
+    Patch, Pool, Scenario, Template,
+};
 use crate::spatial::ScalarGrid;
 use crate::state::{FourBoxSlice, StateValue};
 use crate::timeseries::{FloatValue, Time, TimeAxis, Timeseries};
@@ -240,4 +243,87 @@ fn a_failed_member_leaves_the_others_set() {
             sequential(&template, &scenarios[0], &patches[m])
         );
     }
+}
+
+#[test]
+fn an_ensemble_run_until_matches_a_full_run_up_to_its_end() {
+    let template = template();
+    let scenarios = scenarios(&template);
+    let patches = patches();
+    let pool = Pool::new(Some(2)).unwrap();
+    let full = run_ensemble(&template, &scenarios, &patches, &outputs(), &pool).unwrap();
+    let until = run_members(
+        &template,
+        &scenarios,
+        Members::Patches(&patches),
+        &outputs(),
+        &pool,
+        Some(2004.0),
+    )
+    .unwrap();
+
+    assert!(until.errors.is_empty());
+    let kept = numpy::ndarray::s![.., .., .., ..5];
+    assert_eq!(
+        bits(until.values.slice(kept).iter().copied()),
+        bits(full.values.slice(kept).iter().copied())
+    );
+    let after = until.values.slice(numpy::ndarray::s![.., .., .., 5..]);
+    assert!(after.iter().all(|v| v.is_nan()));
+}
+
+fn rate_space() -> ParameterSpace {
+    let mut space = ParameterSpace::new();
+    space.with_parameter(
+        Parameter::new("rate", ParameterKind::Value, 1.0).with_target("StockGrowth", "/rate"),
+    );
+    space
+}
+
+#[test]
+fn a_table_of_members_runs_as_their_patches_do() {
+    let template = template();
+    let scenarios = scenarios(&template);
+    let rates = [0.3, 1.1, 2.9];
+    let patcher = template.patcher(&rate_space(), &["rate"]).unwrap();
+    let patches: Vec<Patch> = rates
+        .iter()
+        .map(|&r| patcher.patch(&[r]).unwrap())
+        .collect();
+    let values = Array1::from(rates.to_vec()).insert_axis(Axis(1));
+    let pool = Pool::new(Some(2)).unwrap();
+    let table = Members::Table {
+        patcher: &patcher,
+        values: values.view(),
+    };
+    let lazy = run_members(&template, &scenarios, table, &outputs(), &pool, None).unwrap();
+    let eager = run_ensemble(&template, &scenarios, &patches, &outputs(), &pool).unwrap();
+    assert!(lazy.errors.is_empty());
+    assert_eq!(
+        bits(lazy.values.iter().copied()),
+        bits(eager.values.iter().copied())
+    );
+}
+
+#[test]
+fn a_table_of_members_needs_its_own_template() {
+    let template = template();
+    let other = self::template();
+    let patcher = other.patcher(&rate_space(), &["rate"]).unwrap();
+    let values = Array1::from(vec![1.0]).insert_axis(Axis(1));
+    let table = Members::Table {
+        patcher: &patcher,
+        values: values.view(),
+    };
+    let err = run_members(
+        &template,
+        &scenarios(&template),
+        table,
+        &outputs(),
+        &Pool::default(),
+        None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("another template"), "{err}");
 }

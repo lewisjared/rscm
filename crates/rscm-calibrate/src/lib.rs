@@ -74,7 +74,7 @@
 //! - **MCMC sampling**: Affine-invariant ensemble sampler with parallel walkers
 //! - **Diagnostics**: Gelman-Rubin (R-hat), effective sample size (ESS), autocorrelation time
 //! - **Checkpointing**: Save/resume long-running chains
-//! - **Parallel execution**: Rayon-based parallel model evaluation
+//! - **Parallel execution**: `TemplateRunner` runs each batch of proposals on a thread pool
 //! - **Python bindings**: Optional PyO3 bindings for Python API
 //!
 //! # Algorithm References

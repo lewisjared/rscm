@@ -51,6 +51,7 @@ if TYPE_CHECKING:
         GridType,
         ParameterSpace,
         Patch,
+        PatchTable,
         PrescribedLayout,
         Template,
         TimeAxis,
@@ -268,8 +269,12 @@ class Adapter(Protocol):
         """Return the parameters members of ``spec`` can vary."""
         ...
 
-    def patches(self, spec: ModelSpec, template: Template, table: Any) -> list[Patch]:
+    def patches(
+        self, spec: ModelSpec, template: Template, table: Any
+    ) -> Sequence[Patch] | PatchTable:
         """Return one patch per row of a table of members' values, by column name.
+
+        A `PatchTable` patches each member only as it runs, for large ensembles.
 
         ``table`` is a mapping from column name to one value per member,
         or a `pandas.DataFrame`, as the adapter takes it.

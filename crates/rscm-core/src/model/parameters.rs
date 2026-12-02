@@ -6,9 +6,6 @@
 //! [`Template::patch`](super::Template::patch) applies values to the template's components in Rust,
 //! so a member's parameters need no replacement components built by the caller.
 
-use std::collections::btree_map::Entry;
-use std::collections::BTreeMap;
-
 use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -128,108 +125,241 @@ impl ParameterSpace {
     }
 }
 
-/// A component's serialised form, with the parameters that changed it.
-struct Edited {
+/// One field of a component's serialised form that a parameter sets.
+#[derive(Debug, Clone)]
+struct FieldTarget {
+    /// The parameter's position in the values a [`Patcher`] takes.
+    parameter: usize,
+    pointer: String,
+    integer: bool,
+}
+
+/// A component's serialised form, with the fields parameters set in it.
+#[derive(Debug, Clone)]
+struct ComponentTargets {
+    label: String,
     value: Value,
+    fields: Vec<FieldTarget>,
+    /// The names of the parameters that set a field, for errors.
     parameters: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct InitialValueTarget {
+    parameter: usize,
+    variable: String,
+    unit: Option<String>,
+}
+
+/// Makes patches for one list of parameter names, checked and serialised once.
+///
+/// Each patch only sets fields in the stored forms and rebuilds the changed components,
+/// so it costs a fraction of [`Template::patch`](super::Template::patch) for many members.
+#[derive(Debug, Clone)]
+pub struct Patcher {
+    /// The id of the template whose components the patches replace.
+    template: u64,
+    names: Vec<String>,
+    components: Vec<ComponentTargets>,
+    initial_values: Vec<InitialValueTarget>,
+}
+
+impl Patcher {
+    /// Fails as [`Template::patch`](super::Template::patch) does for anything but a value.
+    pub(super) fn new(
+        template: u64,
+        builder: &ModelBuilder,
+        variables: &TimeseriesCollection,
+        space: &ParameterSpace,
+        names: &[&str],
+    ) -> RSCMResult<Self> {
+        let mut components: Vec<ComponentTargets> = Vec::new();
+        let mut initial_values = Vec::new();
+        for (index, &name) in names.iter().enumerate() {
+            if names[..index].contains(&name) {
+                return Err(RSCMError::Error(format!(
+                    "Parameter '{name}' is given more than once"
+                )));
+            }
+            let parameter = space.lookup(name)?;
+            if parameter.kind != ParameterKind::Value {
+                return Err(RSCMError::Error(format!(
+                    "Parameter '{name}' is a {:?} parameter, so a patch cannot set it",
+                    parameter.kind
+                )));
+            }
+            if parameter.targets.is_empty() {
+                return Err(RSCMError::Error(format!(
+                    "Parameter '{name}' has no targets, so a patch cannot set it"
+                )));
+            }
+            for target in &parameter.targets {
+                let (label, pointer) = match target {
+                    ParameterTarget::Field { component, pointer } => (component, pointer),
+                    ParameterTarget::InitialValue { variable } => {
+                        initial_values.push(initial_value_target(
+                            builder, variables, name, index, variable,
+                        )?);
+                        continue;
+                    }
+                };
+                let position = components.iter().position(|c| &c.label == label);
+                let entry = match position {
+                    Some(position) => &mut components[position],
+                    None => {
+                        let component = builder.labelled(label).map_err(|e| {
+                            RSCMError::Error(format!(
+                                "Parameter '{name}' targets no component: {e}"
+                            ))
+                        })?;
+                        components.push(ComponentTargets {
+                            label: label.clone(),
+                            value: serialise(name, label, component)?,
+                            fields: Vec::new(),
+                            parameters: Vec::new(),
+                        });
+                        components.last_mut().expect("just pushed")
+                    }
+                };
+                let field = entry.value.pointer(pointer).ok_or_else(|| {
+                    RSCMError::Error(format!(
+                        "Parameter '{name}' targets '{pointer}' in component '{label}', which does not resolve"
+                    ))
+                })?;
+                let integer = is_integer(field);
+                if !integer && !is_float(field) {
+                    return Err(RSCMError::Error(format!(
+                        "Parameter '{name}' targets '{pointer}' in component '{label}', which holds {field}, not a number"
+                    )));
+                }
+                entry.fields.push(FieldTarget {
+                    parameter: index,
+                    pointer: pointer.clone(),
+                    integer,
+                });
+                if !entry.parameters.iter().any(|p| p == name) {
+                    entry.parameters.push(name.to_string());
+                }
+            }
+        }
+        components.sort_by(|a, b| a.label.cmp(&b.label));
+        Ok(Self {
+            template,
+            names: names.iter().map(|name| name.to_string()).collect(),
+            components,
+            initial_values,
+        })
+    }
+
+    /// The parameter names each patch takes a value for, in order.
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    pub(crate) fn template(&self) -> u64 {
+        self.template
+    }
+
+    /// Check `values` as [`Self::patch`] does, without rebuilding any component.
+    pub fn check(&self, values: &[FloatValue]) -> RSCMResult<()> {
+        self.check_len(values)?;
+        for component in &self.components {
+            for field in &component.fields {
+                self.encode(component, field, values[field.parameter])?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_len(&self, values: &[FloatValue]) -> RSCMResult<()> {
+        if values.len() != self.names.len() {
+            return Err(RSCMError::Error(format!(
+                "Expected {} parameter values, got {}",
+                self.names.len(),
+                values.len()
+            )));
+        }
+        Ok(())
+    }
+
+    /// `number` as the JSON value `field` of `component` holds.
+    fn encode(
+        &self,
+        component: &ComponentTargets,
+        field: &FieldTarget,
+        number: FloatValue,
+    ) -> RSCMResult<Value> {
+        let name = &self.names[field.parameter];
+        if field.integer {
+            integer(number).ok_or_else(|| {
+                RSCMError::Error(format!(
+                    "Parameter '{name}' targets '{}' in component '{}', which holds an integer, not {number}",
+                    field.pointer, component.label
+                ))
+            })
+        } else {
+            serde_json::to_value(non_finite::Encode(&number))
+                .map_err(|e| RSCMError::Error(format!("Could not encode parameter '{name}': {e}")))
+        }
+    }
+
+    /// A patch setting each parameter to the value at its position in `values`.
+    ///
+    /// Fails for the wrong number of values, a value that is not an integer for an integer field,
+    /// or a component that cannot be rebuilt.
+    pub fn patch(&self, values: &[FloatValue]) -> RSCMResult<Patch> {
+        self.check_len(values)?;
+        let mut patch = Patch::new();
+        for target in &self.initial_values {
+            patch.with_initial_value_in(
+                &target.variable,
+                values[target.parameter],
+                target.unit.clone(),
+            );
+        }
+        for component in &self.components {
+            let mut value = component.value.clone();
+            for field in &component.fields {
+                let encoded = self.encode(component, field, values[field.parameter])?;
+                *value
+                    .pointer_mut(&field.pointer)
+                    .expect("the pointer resolved when the patcher was made") = encoded;
+            }
+            let rebuilt: Box<dyn crate::component::Component> = serde_json::from_value(value)
+                .map_err(|e| {
+                    RSCMError::Error(format!(
+                        "Component '{}' could not be rebuilt with parameters {}: {e}",
+                        component.label,
+                        component.parameters.join(", ")
+                    ))
+                })?;
+            patch.with_component(&component.label, C::from(rebuilt));
+        }
+        Ok(patch)
+    }
 }
 
 /// Set each value's targets in `builder`'s components and the initial values of `variables`,
 /// returning the changed components and initial values as a patch.
 pub(super) fn patch(
+    template: u64,
     builder: &ModelBuilder,
     variables: &TimeseriesCollection,
     space: &ParameterSpace,
     values: &[(&str, FloatValue)],
 ) -> RSCMResult<Patch> {
-    let mut edited: BTreeMap<&str, Edited> = BTreeMap::new();
-    let mut patch = Patch::new();
-    for (index, (name, value)) in values.iter().enumerate() {
-        if values[..index].iter().any(|(earlier, _)| earlier == name) {
-            return Err(RSCMError::Error(format!(
-                "Parameter '{name}' is given more than once"
-            )));
-        }
-        let parameter = space.lookup(name)?;
-        if parameter.kind != ParameterKind::Value {
-            return Err(RSCMError::Error(format!(
-                "Parameter '{name}' is a {:?} parameter, so a patch cannot set it",
-                parameter.kind
-            )));
-        }
-        if parameter.targets.is_empty() {
-            return Err(RSCMError::Error(format!(
-                "Parameter '{name}' has no targets, so a patch cannot set it"
-            )));
-        }
-        let encoded = serde_json::to_value(non_finite::Encode(value))
-            .map_err(|e| RSCMError::Error(format!("Could not encode parameter '{name}': {e}")))?;
-        for target in &parameter.targets {
-            let (label, pointer) = match target {
-                ParameterTarget::Field { component, pointer } => (component.as_str(), pointer),
-                ParameterTarget::InitialValue { variable } => {
-                    set_initial_value(&mut patch, builder, variables, name, variable, *value)?;
-                    continue;
-                }
-            };
-            let entry = match edited.entry(label) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => {
-                    let component = builder.labelled(label).map_err(|e| {
-                        RSCMError::Error(format!("Parameter '{name}' targets no component: {e}"))
-                    })?;
-                    let value = serialise(name, label, component)?;
-                    entry.insert(Edited {
-                        value,
-                        parameters: Vec::new(),
-                    })
-                }
-            };
-            let field = entry.value.pointer_mut(pointer).ok_or_else(|| {
-                RSCMError::Error(format!(
-                    "Parameter '{name}' targets '{pointer}' in component '{label}', which does not resolve"
-                ))
-            })?;
-            if is_integer(field) {
-                *field = integer(*value).ok_or_else(|| {
-                    RSCMError::Error(format!(
-                        "Parameter '{name}' targets '{pointer}' in component '{label}', which holds an integer, not {value}"
-                    ))
-                })?;
-            } else if is_float(field) {
-                *field = encoded.clone();
-            } else {
-                return Err(RSCMError::Error(format!(
-                    "Parameter '{name}' targets '{pointer}' in component '{label}', which holds {field}, not a number"
-                )));
-            }
-            if !entry.parameters.iter().any(|p| p == name) {
-                entry.parameters.push(name.to_string());
-            }
-        }
-    }
-
-    for (label, Edited { value, parameters }) in edited {
-        let component: Box<dyn crate::component::Component> = serde_json::from_value(value)
-            .map_err(|e| {
-                RSCMError::Error(format!(
-                    "Component '{label}' could not be rebuilt with parameters {}: {e}",
-                    parameters.join(", ")
-                ))
-            })?;
-        patch.with_component(label, C::from(component));
-    }
-    Ok(patch)
+    let names: Vec<&str> = values.iter().map(|(name, _)| *name).collect();
+    let numbers: Vec<FloatValue> = values.iter().map(|(_, value)| *value).collect();
+    Patcher::new(template, builder, variables, space, &names)?.patch(&numbers)
 }
 
-fn set_initial_value(
-    patch: &mut Patch,
+fn initial_value_target(
     builder: &ModelBuilder,
     variables: &TimeseriesCollection,
     name: &str,
+    parameter: usize,
     variable: &str,
-    value: FloatValue,
-) -> RSCMResult<()> {
+) -> RSCMResult<InitialValueTarget> {
     if variables.position(variable).is_none() {
         let names: Vec<&str> = variables.iter().map(|item| item.name.as_str()).collect();
         let hint = did_you_mean(variable, &names);
@@ -241,8 +371,11 @@ fn set_initial_value(
         .initial_values()
         .find(|(configured, _)| *configured == variable)
         .and_then(|(_, initial)| initial.unit.clone());
-    patch.with_initial_value_in(variable, value, unit);
-    Ok(())
+    Ok(InitialValueTarget {
+        parameter,
+        variable: variable.to_string(),
+        unit,
+    })
 }
 
 fn did_you_mean(name: &str, candidates: &[&str]) -> String {

@@ -37,7 +37,14 @@ if TYPE_CHECKING:
     import xarray as xr
     from numpy.typing import NDArray
 
-    from rscm.core import Model, ParameterSpace, Scenario, Template, TimeAxis
+    from rscm.core import (
+        Model,
+        ParameterSpace,
+        PatchTable,
+        Scenario,
+        Template,
+        TimeAxis,
+    )
     from rscm.spec import Adapter, ModelSpec
 
     Table = Mapping[str, Any] | pd.DataFrame
@@ -99,7 +106,7 @@ def compile_scenarios(
 
 def member_patches(
     adapter: Adapter, spec: ModelSpec, template: Template, table: Table
-) -> list[Patch]:
+) -> Sequence[Patch] | PatchTable:
     """Return one patch per row of ``table`` from the adapter's `patches`.
 
     A table whose columns set nothing gives an empty patch per row.
@@ -219,7 +226,8 @@ def run_ensemble(  # noqa: PLR0913
     rest = [c for c in _names(members) if c not in structural]
 
     names = list(scenarios)
-    pool = ThreadPool(n_threads)
+    # None runs on the shared default pool rather than starting threads for this call.
+    pool = None if n_threads is None else ThreadPool(n_threads)
     runs = []
     for key, rows in groups.items():
         compiled = compile_scenarios(

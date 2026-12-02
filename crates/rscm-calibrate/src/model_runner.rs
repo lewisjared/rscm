@@ -83,6 +83,18 @@ pub trait ModelRunner {
             .map(|parameters| self.run(parameters))
             .collect()
     }
+
+    /// [`Self::run_batch`], where outputs are only needed up to `end`, or for every time if `None`.
+    ///
+    /// A runner may stop each run once it reaches `end`. The default runs to the end.
+    fn run_batch_until(
+        &self,
+        parameter_sets: &[Vec<f64>],
+        end: Option<f64>,
+    ) -> Vec<Result<ModelOutput>> {
+        let _ = end;
+        self.run_batch(parameter_sets)
+    }
 }
 
 /// Maps vectors in [`ParameterSet`] order to the order of a runner's `parameter_names`.

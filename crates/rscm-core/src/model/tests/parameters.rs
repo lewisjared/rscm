@@ -329,3 +329,35 @@ fn a_parameter_space_round_trips_through_json() {
         space
     );
 }
+
+#[test]
+fn a_patcher_patches_as_template_patch_does() {
+    let template = template();
+    let scenario = template.prepare(scenario_data()).unwrap();
+    let patcher = template.patcher(&space(), &["offset", "gain"]).unwrap();
+    assert_eq!(patcher.names(), ["offset", "gain"]);
+    for (gain, offset) in [(3.0, 0.25), (0.7, -1.5)] {
+        let reused = patcher.patch(&[offset, gain]).unwrap();
+        let direct = template
+            .patch(&space(), &[("gain", gain), ("offset", offset)])
+            .unwrap();
+        assert_eq!(
+            bits(template.instantiate(&scenario, &reused).unwrap()),
+            bits(template.instantiate(&scenario, &direct).unwrap())
+        );
+    }
+}
+
+#[test]
+fn a_patcher_checks_its_names_once_and_its_values_per_patch() {
+    let template = template();
+    let err = template
+        .patcher(&space(), &["gain", "missing"])
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("'/rates/rate'"), "{err}");
+
+    let patcher = template.patcher(&space(), &["gain"]).unwrap();
+    let err = patcher.patch(&[1.0, 2.0]).unwrap_err().to_string();
+    assert!(err.contains("Expected 1 parameter values, got 2"), "{err}");
+}

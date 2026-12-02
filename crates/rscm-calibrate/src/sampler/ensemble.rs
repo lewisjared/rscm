@@ -14,7 +14,6 @@ use crate::{
     Error, Failures, Result,
 };
 use ndarray::Array1;
-use rayon::prelude::*;
 use std::path::Path;
 
 /// Affine-invariant ensemble sampler for Bayesian parameter estimation.
@@ -38,7 +37,7 @@ use std::path::Path;
 ///
 /// # Performance
 ///
-/// - **Parallel model evaluation**: All walker proposals evaluated in parallel via rayon
+/// - **Batched model evaluation**: Each half-step's proposals go to the runner as one batch
 /// - **Affine invariance**: No manual tuning of proposal distributions needed
 /// - **Efficient exploration**: Multiple walkers sample different regions simultaneously
 ///
@@ -156,7 +155,7 @@ impl<R: ModelRunner + Sync, L: LikelihoodFn + Sync> EnsembleSampler<R, L> {
         self.default_n_walkers
     }
 
-    /// Compute log posterior for multiple parameter vectors in parallel.
+    /// Compute log posterior for multiple parameter vectors, running the model for them as one batch.
     ///
     /// log_posterior = log_prior + log_likelihood.
     /// A point outside the prior support is `Ok(-inf)`.
@@ -173,15 +172,16 @@ impl<R: ModelRunner + Sync, L: LikelihoodFn + Sync> EnsembleSampler<R, L> {
             .filter(|(_, &run)| run)
             .map(|(p, _)| self.order.apply(p).into_owned())
             .collect();
-        let mut outputs = self.runner.run_batch(&runner_sets).into_iter();
+        let end = self.likelihood.last_time(&self.target);
+        let mut outputs = self.runner.run_batch_until(&runner_sets, end).into_iter();
         let outputs: Vec<Option<Result<ModelOutput>>> = in_support
             .iter()
             .map(|&run| if run { outputs.next() } else { None })
             .collect();
 
         parameter_sets
-            .par_iter()
-            .zip(outputs.into_par_iter())
+            .iter()
+            .zip(outputs)
             .map(|(parameters, output)| {
                 log_posterior(
                     &self.parameters,
@@ -235,7 +235,7 @@ impl<R: ModelRunner + Sync, L: LikelihoodFn + Sync> EnsembleSampler<R, L> {
     /// Performs MCMC sampling using the affine-invariant ensemble algorithm.
     /// Walkers are initialised according to `init`, then evolved through
     /// `n_iterations` of the stretch move algorithm. All model evaluations
-    /// are parallelised via rayon.
+    /// go to the runner in batches of half the walkers.
     ///
     /// # Arguments
     ///
@@ -972,7 +972,7 @@ mod tests {
                 // Create output for x variable
                 let mut x_values = std::collections::HashMap::new();
                 for i in 0..20 {
-                    x_values.insert(format!("{:.6}", i as f64), parameters[0]);
+                    x_values.insert(crate::likelihood::time_key(i as f64), parameters[0]);
                 }
                 output.insert(
                     "x".to_string(),
@@ -985,7 +985,7 @@ mod tests {
                 // Create output for y variable
                 let mut y_values = std::collections::HashMap::new();
                 for i in 0..20 {
-                    y_values.insert(format!("{:.6}", i as f64), parameters[1]);
+                    y_values.insert(crate::likelihood::time_key(i as f64), parameters[1]);
                 }
                 output.insert(
                     "y".to_string(),
@@ -1135,18 +1135,14 @@ mod tests {
                     "x".to_string(),
                     VariableOutput {
                         name: "x".to_string(),
-                        values: vec![("0.000000".to_string(), parameters[0])]
-                            .into_iter()
-                            .collect(),
+                        values: vec![(0, parameters[0])].into_iter().collect(),
                     },
                 );
                 output.insert(
                     "y".to_string(),
                     VariableOutput {
                         name: "y".to_string(),
-                        values: vec![("0.000000".to_string(), parameters[1])]
-                            .into_iter()
-                            .collect(),
+                        values: vec![(0, parameters[1])].into_iter().collect(),
                     },
                 );
                 Ok(ModelOutput { variables: output })
@@ -1244,9 +1240,7 @@ mod tests {
                     "x".to_string(),
                     VariableOutput {
                         name: "x".to_string(),
-                        values: vec![("0.000000".to_string(), parameters[0])]
-                            .into_iter()
-                            .collect(),
+                        values: vec![(0, parameters[0])].into_iter().collect(),
                     },
                 );
                 Ok(ModelOutput { variables: output })
@@ -1315,9 +1309,7 @@ mod tests {
                         format!("x{}", i),
                         VariableOutput {
                             name: format!("x{}", i),
-                            values: vec![("0.000000".to_string(), param_val)]
-                                .into_iter()
-                                .collect(),
+                            values: vec![(0, param_val)].into_iter().collect(),
                         },
                     );
                 }
@@ -1402,18 +1394,14 @@ mod tests {
                     "x".to_string(),
                     VariableOutput {
                         name: "x".to_string(),
-                        values: vec![("0.000000".to_string(), parameters[0])]
-                            .into_iter()
-                            .collect(),
+                        values: vec![(0, parameters[0])].into_iter().collect(),
                     },
                 );
                 output.insert(
                     "y".to_string(),
                     VariableOutput {
                         name: "y".to_string(),
-                        values: vec![("0.000000".to_string(), parameters[1])]
-                            .into_iter()
-                            .collect(),
+                        values: vec![(0, parameters[1])].into_iter().collect(),
                     },
                 );
                 Ok(ModelOutput { variables: output })

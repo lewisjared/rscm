@@ -20,6 +20,8 @@
 
 use crate::{point_estimator::PointEstimator, rng_from_seed, Error, Failures, Result};
 
+const RANDOM_SEARCH_BATCH: usize = 256;
+
 /// Optimisation algorithm to use for point estimation.
 #[derive(Debug, Clone, Copy)]
 pub enum Optimiser {
@@ -104,27 +106,23 @@ impl<R: crate::model_runner::ModelRunner, L: crate::likelihood::LikelihoodFn> Po
 
         let mut failures = Failures::default();
 
-        for parameters in samples.iter() {
-            let log_posterior = match self.try_evaluate(parameters) {
-                Ok(log_posterior) => log_posterior,
-                Err(e) => {
-                    failures.record(e)?;
-                    f64::NEG_INFINITY
+        // Batches bound how long an interrupt waits for the runs in flight.
+        for batch in samples.chunks(RANDOM_SEARCH_BATCH) {
+            let start = self.evaluated_log_likelihoods().len();
+            let results = self.try_evaluate_batch(batch);
+            for (i, (parameters, result)) in batch.iter().zip(results).enumerate() {
+                let log_posterior = match result {
+                    Ok(log_posterior) => log_posterior,
+                    Err(e) => {
+                        failures.record(e)?;
+                        f64::NEG_INFINITY
+                    }
+                };
+                if log_posterior > best_log_posterior {
+                    best_log_posterior = log_posterior;
+                    best_parameters = Some(parameters.clone());
+                    best_log_likelihood = self.evaluated_log_likelihoods()[start + i];
                 }
-            };
-
-            if log_posterior > best_log_posterior {
-                best_log_posterior = log_posterior;
-                best_parameters = Some(parameters.clone());
-
-                // Find corresponding log likelihood from history
-                best_log_likelihood = self
-                    .evaluated_log_likelihoods()
-                    .iter()
-                    .zip(self.evaluated_parameters().iter())
-                    .find(|(_, p)| *p == parameters)
-                    .map(|(ll, _)| *ll)
-                    .unwrap_or(f64::NEG_INFINITY);
             }
         }
 
@@ -227,6 +225,79 @@ mod tests {
 
         // Should have found something better than worst case
         assert!(result.best_log_posterior > f64::NEG_INFINITY);
+    }
+
+    #[test]
+    fn random_search_runs_its_samples_in_batches_and_matches_one_at_a_time() {
+        struct Batches {
+            model: QuadraticModel,
+            sizes: std::sync::Mutex<Vec<usize>>,
+        }
+
+        impl ModelRunner for Batches {
+            fn parameter_names(&self) -> &[String] {
+                self.model.parameter_names()
+            }
+
+            fn run(&self, parameters: &[f64]) -> crate::Result<ModelOutput> {
+                self.model.run(parameters)
+            }
+
+            fn run_batch(&self, parameter_sets: &[Vec<f64>]) -> Vec<crate::Result<ModelOutput>> {
+                self.sizes.lock().unwrap().push(parameter_sets.len());
+                parameter_sets.iter().map(|p| self.run(p)).collect()
+            }
+        }
+
+        let parameters = || {
+            let mut parameters = ParameterSet::new();
+            parameters.add("x", Box::new(Uniform::new(0.0, 4.0).unwrap()));
+            parameters
+        };
+        let mut target = Target::new();
+        target.add_variable("y").add(0.0, 0.0, 0.1).unwrap();
+        let runner = Batches {
+            model: QuadraticModel::new(),
+            sizes: Default::default(),
+        };
+        let mut batched = PointEstimator::new(
+            parameters(),
+            runner,
+            GaussianLikelihood::default(),
+            target.clone(),
+        )
+        .unwrap();
+        let result = batched
+            .optimise(Optimiser::RandomSearch, 300, Some(7))
+            .unwrap();
+        assert_eq!(*batched.runner().sizes.lock().unwrap(), vec![256, 44]);
+
+        let mut single = PointEstimator::new(
+            parameters(),
+            QuadraticModel::new(),
+            GaussianLikelihood::default(),
+            target,
+        )
+        .unwrap();
+        let samples = single
+            .parameters
+            .sample_random_with_rng(300, &mut rng_from_seed(Some(7)));
+        let best = samples
+            .outer_iter()
+            .map(|row| (single.evaluate(row.as_slice().unwrap()), row.to_vec()))
+            .fold((f64::NEG_INFINITY, Vec::new()), |best, next| {
+                if next.0 > best.0 {
+                    next
+                } else {
+                    best
+                }
+            });
+        assert_eq!(result.best_log_posterior, best.0);
+        assert_eq!(result.best_parameters, best.1);
+        assert_eq!(
+            batched.evaluated_parameters(),
+            single.evaluated_parameters()
+        );
     }
 
     #[test]

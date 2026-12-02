@@ -2,9 +2,11 @@
 
 use std::sync::Mutex;
 
+use ndarray::ArrayView2;
 use rscm_core::errors::{close_matches, RSCMError, RSCMResult};
 use rscm_core::model::{
-    run_ensemble, EnsembleOutput, ParameterKind, ParameterSpace, Patch, Pool, Scenario, Template,
+    run_ensemble, run_members, EnsembleOutput, Members, ParameterKind, ParameterSpace, Patcher,
+    Pool, Scenario, Template,
 };
 
 use crate::likelihood::{ModelOutput, VariableOutput};
@@ -18,7 +20,7 @@ use crate::{Error, Result};
 pub struct TemplateRunner {
     template: Template,
     scenario: Scenario,
-    space: ParameterSpace,
+    patcher: Patcher,
     parameter_names: Vec<String>,
     outputs: Vec<String>,
     pool: Pool,
@@ -56,6 +58,8 @@ impl TemplateRunner {
                 )));
             }
         }
+        let names: Vec<&str> = parameter_names.iter().map(String::as_str).collect();
+        let patcher = template.patcher(&space, &names)?;
         // An empty ensemble checks the outputs and scenario without running anything.
         run_ensemble(
             &template,
@@ -67,7 +71,7 @@ impl TemplateRunner {
         Ok(Self {
             template,
             scenario,
-            space,
+            patcher,
             parameter_names,
             outputs,
             pool,
@@ -92,7 +96,7 @@ impl TemplateRunner {
         self.interrupt.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn patch(&self, parameters: &[f64]) -> Result<Patch> {
+    fn check_len(&self, parameters: &[f64]) -> Result<()> {
         if parameters.len() != self.parameter_names.len() {
             return Err(Error::SamplingError(format!(
                 "Expected {} parameters, got {}",
@@ -100,15 +104,7 @@ impl TemplateRunner {
                 parameters.len()
             )));
         }
-        let values: Vec<(&str, f64)> = self
-            .parameter_names
-            .iter()
-            .map(String::as_str)
-            .zip(parameters.iter().copied())
-            .collect();
-        self.template
-            .patch(&self.space, &values)
-            .map_err(|e| Error::ModelError(e.to_string()))
+        Ok(())
     }
 
     /// Convert a member's error, keeping an interrupt to re-raise and stop later runs.
@@ -156,6 +152,14 @@ impl ModelRunner for TemplateRunner {
     }
 
     fn run_batch(&self, parameter_sets: &[Vec<f64>]) -> Vec<Result<ModelOutput>> {
+        self.run_batch_until(parameter_sets, None)
+    }
+
+    fn run_batch_until(
+        &self,
+        parameter_sets: &[Vec<f64>],
+        end: Option<f64>,
+    ) -> Vec<Result<ModelOutput>> {
         if self.lock_interrupt().is_some() {
             return parameter_sets
                 .iter()
@@ -168,25 +172,32 @@ impl ModelRunner for TemplateRunner {
         }
         let mut results: Vec<Option<Result<ModelOutput>>> =
             Vec::with_capacity(parameter_sets.len());
-        let mut patches = Vec::new();
+        let mut values = Vec::new();
         let mut members = Vec::new();
         for (index, parameters) in parameter_sets.iter().enumerate() {
-            match self.patch(parameters) {
-                Ok(patch) => {
-                    patches.push(patch);
+            match self.check_len(parameters) {
+                Ok(()) => {
+                    values.extend_from_slice(parameters);
                     members.push(index);
                     results.push(None);
                 }
                 Err(error) => results.push(Some(Err(error))),
             }
         }
-        if !patches.is_empty() {
-            let ensemble = run_ensemble(
+        if !members.is_empty() {
+            let values =
+                ArrayView2::from_shape((members.len(), self.parameter_names.len()), &values)
+                    .expect("each member has a value per parameter");
+            let ensemble = run_members(
                 &self.template,
                 std::slice::from_ref(&self.scenario),
-                &patches,
+                Members::Table {
+                    patcher: &self.patcher,
+                    values,
+                },
                 &self.outputs,
                 &self.pool,
+                end,
             );
             match ensemble {
                 Ok(mut ensemble) => {
@@ -290,12 +301,12 @@ mod tests {
         )
     }
 
-    fn bits(output: &ModelOutput) -> Vec<(String, u64)> {
+    fn bits(output: &ModelOutput) -> Vec<(i64, u64)> {
         let stock = output.get_variable("Stock").unwrap();
-        let mut values: Vec<(String, u64)> = stock
+        let mut values: Vec<(i64, u64)> = stock
             .values
             .iter()
-            .map(|(time, value)| (time.clone(), value.to_bits()))
+            .map(|(time, value)| (*time, value.to_bits()))
             .collect();
         values.sort();
         values
@@ -321,6 +332,22 @@ mod tests {
                 .map(|result| bits(result.as_ref().unwrap()))
                 .collect();
             assert_eq!(results, expected, "{n_threads} threads");
+        }
+    }
+
+    #[test]
+    fn template_runner_until_keeps_the_values_up_to_its_end() {
+        let runner = runner(&["rate", "offset"], 2).unwrap();
+        let sets = vec![vec![0.05, 0.1], vec![0.02, 0.3]];
+        let full = runner.run_batch(&sets);
+        let until = runner.run_batch_until(&sets, Some(2009.0));
+        for (full, until) in full.iter().zip(&until) {
+            let full = full.as_ref().unwrap().get_variable("Stock").unwrap();
+            let until = until.as_ref().unwrap().get_variable("Stock").unwrap();
+            assert_eq!(until.values.len(), 10);
+            for (time, value) in &until.values {
+                assert_eq!(value.to_bits(), full.values[time].to_bits());
+            }
         }
     }
 

@@ -72,6 +72,10 @@ impl LikelihoodFn for PyGaussianLikelihood {
     fn log_likelihood(&self, model_output: &ModelOutput, target: &Target) -> Result<f64> {
         self.0.log_likelihood(model_output, target)
     }
+
+    fn last_time(&self, target: &Target) -> Option<f64> {
+        self.0.last_time(target)
+    }
 }
 
 // Note: The log_likelihood method is not exposed to Python directly

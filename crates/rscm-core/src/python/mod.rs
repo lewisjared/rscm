@@ -137,6 +137,8 @@ pub fn core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<template::PyTemplate>()?;
     m.add_class::<template::PyScenario>()?;
     m.add_class::<template::PyPatch>()?;
+    m.add_class::<parameter_space::PyPatchTable>()?;
+    m.add_class::<parameter_space::PyPatchTableIterator>()?;
     m.add_class::<crate::model::ParameterKind>()?;
     m.add_class::<parameter_space::PyParameter>()?;
     m.add_class::<parameter_space::PyParameterSpace>()?;

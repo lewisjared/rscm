@@ -50,7 +50,7 @@ if TYPE_CHECKING:
     import pandas as pd
     from numpy.typing import ArrayLike, NDArray
 
-    from rscm.core import Template
+    from rscm.core import PatchTable, Template
     from rscm.spec import Prescribed
 
 __all__ = [
@@ -385,8 +385,11 @@ def patches(
     spec: ModelSpec,
     template: Template,
     table: Mapping[str, Sequence[Any] | ArrayLike] | pd.DataFrame,
-) -> list[Patch]:
+) -> list[Patch] | PatchTable:
     """Return one patch per member from a table of MAGICC7 parameters.
+
+    The patches are a `PatchTable`, made only as each member runs,
+    unless no column sets anything.
 
     ``table`` maps each MAGICC7 key to one value per member, a list key to one list
     per member, or is a `pandas.DataFrame` with a column per key.
@@ -415,7 +418,9 @@ def patches(
         if (parameter := space.get(name)) is not None
         and (parameter.targets or parameter.initial_values)
     }
-    return space.patches(template, used) if used else [Patch() for _ in range(n)]
+    if not used:
+        return [Patch() for _ in range(n)]
+    return space.patch_table(template, used)
 
 
 def _columns(

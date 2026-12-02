@@ -5,8 +5,11 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use crate::errors::RSCMError;
-use crate::model::{run_ensemble, Patch, PrescribedLayout, Scenario, Template};
+use crate::model::{
+    run_ensemble, run_members, Members, Patch, PrescribedLayout, Scenario, Template,
+};
 use crate::python::model::{to_component, warn_all, PyModel, PyRecord};
+use crate::python::parameter_space::PyPatchTable;
 use crate::python::pool::{resolve_pool, PyThreadPool};
 use crate::python::timeseries::{time_axis_repr, PyTimeAxis};
 use crate::python::timeseries_collection::PyTimeseriesCollection;
@@ -228,6 +231,13 @@ impl PyEnsembleOutput {
     }
 }
 
+/// The members `run_ensemble` takes: patches, or a table it patches as each member runs.
+#[derive(FromPyObject)]
+pub enum EnsemblePatches<'py> {
+    Table(PyRef<'py, PyPatchTable>),
+    Patches(Vec<PyRef<'py, PyPatch>>),
+}
+
 /// Run every pair of scenarios and patches of a template in parallel, keeping the named outputs.
 #[pyfunction]
 #[pyo3(
@@ -238,16 +248,28 @@ pub fn py_run_ensemble(
     py: Python<'_>,
     template: PyRef<'_, PyTemplate>,
     scenarios: Vec<PyRef<'_, PyScenario>>,
-    patches: Vec<PyRef<'_, PyPatch>>,
+    patches: EnsemblePatches<'_>,
     outputs: Vec<String>,
     n_threads: Option<usize>,
     pool: Option<PyRef<'_, PyThreadPool>>,
 ) -> PyResult<PyEnsembleOutput> {
     let pool = resolve_pool(n_threads, pool.as_deref())?;
     let scenarios: Vec<Scenario> = scenarios.iter().map(|s| s.0.clone()).collect();
-    let patches: Vec<Patch> = patches.iter().map(|p| p.0.clone()).collect();
     let template = &template.0;
-    let output = py.detach(|| run_ensemble(template, &scenarios, &patches, &outputs, &pool));
+    let output = match patches {
+        EnsemblePatches::Table(table) => {
+            let table: PyPatchTable = (*table).clone();
+            let members = Members::Table {
+                patcher: &table.patcher,
+                values: table.values.view(),
+            };
+            py.detach(|| run_members(template, &scenarios, members, &outputs, &pool, None))
+        }
+        EnsemblePatches::Patches(patches) => {
+            let patches: Vec<Patch> = patches.iter().map(|p| p.0.clone()).collect();
+            py.detach(|| run_ensemble(template, &scenarios, &patches, &outputs, &pool))
+        }
+    };
     let output = output.map_err(|e| PyValueError::new_err(e.to_string()))?;
     let mut failed = output.errors;
     if let Some(i) = failed
