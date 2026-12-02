@@ -4,7 +4,7 @@
 //! of model parameters by maximising the likelihood function.
 
 use crate::{
-    likelihood::{log_posterior, LikelihoodFn},
+    likelihood::{log_posterior, log_posterior_batch, LikelihoodFn},
     model_runner::{ModelRunner, ParameterOrder},
     parameter_set::ParameterSet,
     target::Target,
@@ -123,34 +123,25 @@ impl<R: ModelRunner, L: LikelihoodFn> PointEstimator<R, L> {
     /// [`Self::try_evaluate`] for many points, running the model for them as one batch.
     ///
     /// Results and the history are in the order of `parameter_sets`, ending at an interrupt.
-    pub(crate) fn try_evaluate_batch(&mut self, parameter_sets: &[Vec<f64>]) -> Vec<Result<f64>> {
-        let in_support: Vec<bool> = parameter_sets
-            .iter()
-            .map(|p| self.parameters.log_prior(p).is_ok_and(|lp| lp.is_finite()))
-            .collect();
-        let runner_sets: Vec<Vec<f64>> = parameter_sets
-            .iter()
-            .zip(&in_support)
-            .filter(|(_, &run)| run)
-            .map(|(p, _)| self.order.apply(p).into_owned())
-            .collect();
-        let end = self.likelihood.last_time(&self.target);
-        let mut outputs = self.runner.run_batch_until(&runner_sets, end).into_iter();
-        let mut results = Vec::with_capacity(parameter_sets.len());
-        for (parameters, &run) in parameter_sets.iter().zip(&in_support) {
-            let output = if run { outputs.next() } else { None };
-            let result = log_posterior(
-                &self.parameters,
-                parameters,
-                || output.expect("the model ran for every point in the prior support"),
-                &self.likelihood,
-                &self.target,
-            );
+    pub(crate) fn try_evaluate_batch(
+        &mut self,
+        parameter_sets: &[Vec<f64>],
+    ) -> Vec<Result<(f64, f64)>> {
+        let batch = log_posterior_batch(
+            &self.parameters,
+            &self.order,
+            &self.runner,
+            &self.likelihood,
+            &self.target,
+            parameter_sets,
+        );
+        let mut results = Vec::with_capacity(batch.len());
+        for (parameters, result) in parameter_sets.iter().zip(batch) {
             self.evaluated_parameters.push(parameters.clone());
             self.evaluated_log_likelihoods
                 .push(result.as_ref().map_or(f64::NEG_INFINITY, |&(_, ll)| ll));
             let interrupted = matches!(result, Err(Error::Interrupted(_)));
-            results.push(result.map(|(log_posterior, _)| log_posterior));
+            results.push(result);
             if interrupted {
                 break;
             }

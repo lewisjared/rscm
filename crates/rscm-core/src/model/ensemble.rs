@@ -64,7 +64,7 @@ impl Members<'_> {
         self.len() == 0
     }
 
-    fn patch(&self, member: usize) -> RSCMResult<Cow<'_, Patch>> {
+    pub(crate) fn patch(&self, member: usize) -> RSCMResult<Cow<'_, Patch>> {
         match self {
             Self::Patches(patches) => Ok(Cow::Borrowed(&patches[member])),
             Self::Table { patcher, values } => {
@@ -204,6 +204,8 @@ fn run_member(
     let items = model.timeseries().items();
     let n_time = rows.len() / slots.len();
     for (&slot, row) in slots.iter().zip(rows.chunks_mut(n_time)) {
+        // The values start as NaN, so the times after `kept` need no write.
+        let row = &mut row[..kept];
         match &items[slot].data {
             TimeseriesData::Scalar(ts) => copy_into(row, ts.values().column(0)),
             TimeseriesData::FourBox(ts) => copy_into(row, ts.aggregate_global().values().column(0)),
@@ -211,7 +213,6 @@ fn run_member(
                 copy_into(row, ts.aggregate_global().values().column(0))
             }
         }
-        row[kept..].fill(FloatValue::NAN);
     }
     Ok(())
 }

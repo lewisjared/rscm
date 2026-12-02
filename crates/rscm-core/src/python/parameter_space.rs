@@ -7,10 +7,14 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use rayon::prelude::*;
 
-use crate::model::{Parameter, ParameterKind, ParameterSpace, ParameterTarget, Patch, Patcher};
+use crate::model::{
+    Members, Parameter, ParameterKind, ParameterSpace, ParameterTarget, Patch, Patcher,
+};
 use crate::python::pool::resolve_pool;
+use crate::python::resolve_index;
 use crate::python::template::{PyPatch, PyTemplate};
 use crate::timeseries::FloatValue;
+use std::borrow::Cow;
 
 /// One named parameter, the component fields it sets and the initial values it sets.
 #[pyclass(module = "rscm._lib.core", frozen, eq)]
@@ -257,10 +261,17 @@ pub struct PyPatchTable {
 }
 
 impl PyPatchTable {
+    pub fn members(&self) -> Members<'_> {
+        Members::Table {
+            patcher: &self.patcher,
+            values: self.values.view(),
+        }
+    }
+
     fn patch(&self, row: usize) -> Result<Patch, String> {
-        let values = self.values.row(row);
-        self.patcher
-            .patch(values.as_slice().expect("rows are contiguous"))
+        self.members()
+            .patch(row)
+            .map(Cow::into_owned)
             .map_err(|e| format!("Row {row}: {e}"))
     }
 }
@@ -298,14 +309,11 @@ impl PyPatchTable {
 
     /// The patch of member `index`.
     fn __getitem__(&self, py: Python<'_>, index: isize) -> PyResult<PyPatch> {
-        let n = self.values.nrows() as isize;
-        let row = if index < 0 { index + n } else { index };
-        if !(0..n).contains(&row) {
-            return Err(PyIndexError::new_err(format!(
-                "member {index} is out of range for {n} members"
-            )));
-        }
-        py.detach(|| self.patch(row as usize))
+        let n = self.values.nrows();
+        let row = resolve_index(index, n).ok_or_else(|| {
+            PyIndexError::new_err(format!("member {index} is out of range for {n} members"))
+        })?;
+        py.detach(|| self.patch(row))
             .map(PyPatch)
             .map_err(PyValueError::new_err)
     }

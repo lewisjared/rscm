@@ -5,7 +5,7 @@
 
 use super::{Chain, ProgressInfo, SamplerState, StretchMove, WalkerInit};
 use crate::{
-    likelihood::{log_posterior, LikelihoodFn, ModelOutput},
+    likelihood::{log_posterior_batch, LikelihoodFn},
     model_runner::{ModelRunner, ParameterOrder},
     no_valid_reason,
     parameter_set::ParameterSet,
@@ -162,37 +162,17 @@ impl<R: ModelRunner + Sync, L: LikelihoodFn + Sync> EnsembleSampler<R, L> {
     /// A failed prior, model or likelihood evaluation is `Err`.
     /// The model only runs for points inside the prior support.
     fn try_log_posterior_batch(&self, parameter_sets: &[Vec<f64>]) -> Vec<Result<f64>> {
-        let in_support: Vec<bool> = parameter_sets
-            .iter()
-            .map(|p| self.parameters.log_prior(p).is_ok_and(|lp| lp.is_finite()))
-            .collect();
-        let runner_sets: Vec<Vec<f64>> = parameter_sets
-            .iter()
-            .zip(&in_support)
-            .filter(|(_, &run)| run)
-            .map(|(p, _)| self.order.apply(p).into_owned())
-            .collect();
-        let end = self.likelihood.last_time(&self.target);
-        let mut outputs = self.runner.run_batch_until(&runner_sets, end).into_iter();
-        let outputs: Vec<Option<Result<ModelOutput>>> = in_support
-            .iter()
-            .map(|&run| if run { outputs.next() } else { None })
-            .collect();
-
-        parameter_sets
-            .iter()
-            .zip(outputs)
-            .map(|(parameters, output)| {
-                log_posterior(
-                    &self.parameters,
-                    parameters,
-                    || output.expect("the model ran for every point in the prior support"),
-                    &self.likelihood,
-                    &self.target,
-                )
-                .map(|(log_posterior, _)| log_posterior)
-            })
-            .collect()
+        log_posterior_batch(
+            &self.parameters,
+            &self.order,
+            &self.runner,
+            &self.likelihood,
+            &self.target,
+            parameter_sets,
+        )
+        .into_iter()
+        .map(|result| result.map(|(log_posterior, _)| log_posterior))
+        .collect()
     }
 
     /// Log posteriors for proposals, where a failed evaluation rejects the proposal.

@@ -308,6 +308,25 @@ impl Patcher {
     /// Fails for the wrong number of values, a value that is not an integer for an integer field,
     /// or a component that cannot be rebuilt.
     pub fn patch(&self, values: &[FloatValue]) -> RSCMResult<Patch> {
+        let serialised = self.components.iter().map(|c| c.value.clone());
+        self.patch_from(values, serialised)
+    }
+
+    /// [`Self::patch`] for one patch, rebuilding from the patcher's own copies of the components.
+    pub fn into_patch(mut self, values: &[FloatValue]) -> RSCMResult<Patch> {
+        let serialised: Vec<Value> = self
+            .components
+            .iter_mut()
+            .map(|c| std::mem::take(&mut c.value))
+            .collect();
+        self.patch_from(values, serialised)
+    }
+
+    fn patch_from(
+        &self,
+        values: &[FloatValue],
+        serialised: impl IntoIterator<Item = Value>,
+    ) -> RSCMResult<Patch> {
         self.check_len(values)?;
         let mut patch = Patch::new();
         for target in &self.initial_values {
@@ -317,8 +336,7 @@ impl Patcher {
                 target.unit.clone(),
             );
         }
-        for component in &self.components {
-            let mut value = component.value.clone();
+        for (component, mut value) in self.components.iter().zip(serialised) {
             for field in &component.fields {
                 let encoded = self.encode(component, field, values[field.parameter])?;
                 *value
@@ -337,20 +355,6 @@ impl Patcher {
         }
         Ok(patch)
     }
-}
-
-/// Set each value's targets in `builder`'s components and the initial values of `variables`,
-/// returning the changed components and initial values as a patch.
-pub(super) fn patch(
-    template: u64,
-    builder: &ModelBuilder,
-    variables: &TimeseriesCollection,
-    space: &ParameterSpace,
-    values: &[(&str, FloatValue)],
-) -> RSCMResult<Patch> {
-    let names: Vec<&str> = values.iter().map(|(name, _)| *name).collect();
-    let numbers: Vec<FloatValue> = values.iter().map(|(_, value)| *value).collect();
-    Patcher::new(template, builder, variables, space, &names)?.patch(&numbers)
 }
 
 fn initial_value_target(

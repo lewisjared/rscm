@@ -1,5 +1,6 @@
 //! Likelihood functions for comparing model output to observations.
 
+use crate::model_runner::{ModelRunner, ParameterOrder};
 use crate::parameter_set::ParameterSet;
 use crate::target::{Observation, Target, VariableTarget};
 use crate::{Error, Result};
@@ -276,6 +277,47 @@ pub(crate) fn log_posterior<L: LikelihoodFn>(
     }
     let log_likelihood = likelihood.log_likelihood(&run()?, target)?;
     Ok((log_prior + log_likelihood, log_likelihood))
+}
+
+/// [`log_posterior`] and the log likelihood of each of `parameter_sets`, in order.
+///
+/// The runner gets the points inside the prior support as one batch,
+/// run up to the likelihood's last time.
+pub(crate) fn log_posterior_batch<R: ModelRunner, L: LikelihoodFn>(
+    parameters: &ParameterSet,
+    order: &ParameterOrder,
+    runner: &R,
+    likelihood: &L,
+    target: &Target,
+    parameter_sets: &[Vec<f64>],
+) -> Vec<Result<(f64, f64)>> {
+    let in_support: Vec<bool> = parameter_sets
+        .iter()
+        .map(|p| parameters.log_prior(p).is_ok_and(|lp| lp.is_finite()))
+        .collect();
+    let runner_sets: Vec<Vec<f64>> = parameter_sets
+        .iter()
+        .zip(&in_support)
+        .filter(|(_, &run)| run)
+        .map(|(p, _)| order.apply(p).into_owned())
+        .collect();
+    let mut outputs = runner
+        .run_batch_until(&runner_sets, likelihood.last_time(target))
+        .into_iter();
+    parameter_sets
+        .iter()
+        .zip(&in_support)
+        .map(|(values, &run)| {
+            let output = if run { outputs.next() } else { None };
+            log_posterior(
+                parameters,
+                values,
+                || output.expect("the model ran for every point in the prior support"),
+                likelihood,
+                target,
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]

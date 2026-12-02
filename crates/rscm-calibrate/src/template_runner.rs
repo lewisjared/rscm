@@ -21,7 +21,6 @@ pub struct TemplateRunner {
     template: Template,
     scenario: Scenario,
     patcher: Patcher,
-    parameter_names: Vec<String>,
     outputs: Vec<String>,
     pool: Pool,
     /// An interrupt raised by a member, kept until taken so the caller can re-raise it.
@@ -72,7 +71,6 @@ impl TemplateRunner {
             template,
             scenario,
             patcher,
-            parameter_names,
             outputs,
             pool,
             interrupt: Mutex::new(None),
@@ -97,10 +95,10 @@ impl TemplateRunner {
     }
 
     fn check_len(&self, parameters: &[f64]) -> Result<()> {
-        if parameters.len() != self.parameter_names.len() {
+        if parameters.len() != self.patcher.names().len() {
             return Err(Error::SamplingError(format!(
                 "Expected {} parameters, got {}",
-                self.parameter_names.len(),
+                self.patcher.names().len(),
                 parameters.len()
             )));
         }
@@ -142,7 +140,7 @@ impl TemplateRunner {
 
 impl ModelRunner for TemplateRunner {
     fn parameter_names(&self) -> &[String] {
-        &self.parameter_names
+        self.patcher.names()
     }
 
     fn run(&self, parameters: &[f64]) -> Result<ModelOutput> {
@@ -186,7 +184,7 @@ impl ModelRunner for TemplateRunner {
         }
         if !members.is_empty() {
             let values =
-                ArrayView2::from_shape((members.len(), self.parameter_names.len()), &values)
+                ArrayView2::from_shape((members.len(), self.patcher.names().len()), &values)
                     .expect("each member has a value per parameter");
             let ensemble = run_members(
                 &self.template,

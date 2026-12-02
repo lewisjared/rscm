@@ -108,20 +108,19 @@ impl<R: crate::model_runner::ModelRunner, L: crate::likelihood::LikelihoodFn> Po
 
         // Batches bound how long an interrupt waits for the runs in flight.
         for batch in samples.chunks(RANDOM_SEARCH_BATCH) {
-            let start = self.evaluated_log_likelihoods().len();
             let results = self.try_evaluate_batch(batch);
-            for (i, (parameters, result)) in batch.iter().zip(results).enumerate() {
-                let log_posterior = match result {
-                    Ok(log_posterior) => log_posterior,
+            for (parameters, result) in batch.iter().zip(results) {
+                let (log_posterior, log_likelihood) = match result {
+                    Ok(values) => values,
                     Err(e) => {
                         failures.record(e)?;
-                        f64::NEG_INFINITY
+                        (f64::NEG_INFINITY, f64::NEG_INFINITY)
                     }
                 };
                 if log_posterior > best_log_posterior {
                     best_log_posterior = log_posterior;
                     best_parameters = Some(parameters.clone());
-                    best_log_likelihood = self.evaluated_log_likelihoods()[start + i];
+                    best_log_likelihood = log_likelihood;
                 }
             }
         }

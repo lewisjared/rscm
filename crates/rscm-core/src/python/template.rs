@@ -5,9 +5,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use crate::errors::RSCMError;
-use crate::model::{
-    run_ensemble, run_members, Members, Patch, PrescribedLayout, Scenario, Template,
-};
+use crate::model::{run_members, Members, Patch, PrescribedLayout, Scenario, Template};
 use crate::python::model::{to_component, warn_all, PyModel, PyRecord};
 use crate::python::parameter_space::PyPatchTable;
 use crate::python::pool::{resolve_pool, PyThreadPool};
@@ -256,20 +254,14 @@ pub fn py_run_ensemble(
     let pool = resolve_pool(n_threads, pool.as_deref())?;
     let scenarios: Vec<Scenario> = scenarios.iter().map(|s| s.0.clone()).collect();
     let template = &template.0;
-    let output = match patches {
-        EnsemblePatches::Table(table) => {
-            let table: PyPatchTable = (*table).clone();
-            let members = Members::Table {
-                patcher: &table.patcher,
-                values: table.values.view(),
-            };
-            py.detach(|| run_members(template, &scenarios, members, &outputs, &pool, None))
-        }
-        EnsemblePatches::Patches(patches) => {
-            let patches: Vec<Patch> = patches.iter().map(|p| p.0.clone()).collect();
-            py.detach(|| run_ensemble(template, &scenarios, &patches, &outputs, &pool))
-        }
+    let (table, patches): (Option<PyPatchTable>, Vec<Patch>) = match patches {
+        EnsemblePatches::Table(table) => (Some((*table).clone()), Vec::new()),
+        EnsemblePatches::Patches(patches) => (None, patches.iter().map(|p| p.0.clone()).collect()),
     };
+    let members = table
+        .as_ref()
+        .map_or(Members::Patches(&patches), PyPatchTable::members);
+    let output = py.detach(|| run_members(template, &scenarios, members, &outputs, &pool, None));
     let output = output.map_err(|e| PyValueError::new_err(e.to_string()))?;
     let mut failed = output.errors;
     if let Some(i) = failed

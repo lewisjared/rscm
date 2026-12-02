@@ -439,7 +439,9 @@ impl Template {
         space: &ParameterSpace,
         values: &[(&str, FloatValue)],
     ) -> RSCMResult<Patch> {
-        super::parameters::patch(self.id, &self.builder, &self.collection, space, values)
+        let names: Vec<&str> = values.iter().map(|(name, _)| *name).collect();
+        let numbers: Vec<FloatValue> = values.iter().map(|(_, value)| *value).collect();
+        self.patcher(space, &names)?.into_patch(&numbers)
     }
 
     /// A patcher for many patches of the parameters `names`, each taking their values in that order.
