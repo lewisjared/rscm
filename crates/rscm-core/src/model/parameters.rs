@@ -260,17 +260,6 @@ impl Patcher {
         self.template
     }
 
-    /// Check `values` as [`Self::patch`] does, without rebuilding any component.
-    pub fn check(&self, values: &[FloatValue]) -> RSCMResult<()> {
-        self.check_len(values)?;
-        for component in &self.components {
-            for field in &component.fields {
-                self.encode(component, field, values[field.parameter])?;
-            }
-        }
-        Ok(())
-    }
-
     fn check_len(&self, values: &[FloatValue]) -> RSCMResult<()> {
         if values.len() != self.names.len() {
             return Err(RSCMError::Error(format!(

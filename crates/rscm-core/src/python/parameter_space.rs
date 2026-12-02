@@ -180,7 +180,7 @@ impl PyParameterSpace {
         template: PyRef<'_, PyTemplate>,
         table: &Bound<'_, PyAny>,
     ) -> PyResult<Vec<PyPatch>> {
-        let table = self.patch_table(py, template, table)?;
+        let table = self.table(py, template, table)?;
         let pool = resolve_pool(None, None)?;
         let patches = py.detach(|| {
             pool.install(|| {
@@ -199,6 +199,31 @@ impl PyParameterSpace {
 
     /// The rows of `table` as members whose patches are made as each runs, checking every row.
     fn patch_table(
+        &self,
+        py: Python<'_>,
+        template: PyRef<'_, PyTemplate>,
+        table: &Bound<'_, PyAny>,
+    ) -> PyResult<PyPatchTable> {
+        let table = self.table(py, template, table)?;
+        let pool = resolve_pool(None, None)?;
+        // Each patch is built and dropped, so a row that fails to rebuild fails here, not mid-run.
+        py.detach(|| {
+            pool.install(|| {
+                (0..table.values.nrows())
+                    .into_par_iter()
+                    .map(|row| table.patch(row).map(drop))
+                    .find_first(Result::is_err)
+                    .unwrap_or(Ok(()))
+            })
+        })
+        .map_err(PyValueError::new_err)?;
+        Ok(table)
+    }
+}
+
+impl PyParameterSpace {
+    /// The rows of `table` as members, checking the columns and names but not the values.
+    fn table(
         &self,
         py: Python<'_>,
         template: PyRef<'_, PyTemplate>,
@@ -224,28 +249,10 @@ impl PyParameterSpace {
         let values = Array2::from_shape_fn((rows, columns.len()), |(row, column)| {
             columns[column].1[row]
         });
-        let table = PyPatchTable {
+        Ok(PyPatchTable {
             patcher: Arc::new(patcher),
             values: Arc::new(values),
-        };
-        let pool = resolve_pool(None, None)?;
-        py.detach(|| {
-            pool.install(|| {
-                (0..rows)
-                    .into_par_iter()
-                    .map(|row| {
-                        let values = table.values.row(row);
-                        table
-                            .patcher
-                            .check(values.as_slice().expect("rows are contiguous"))
-                            .map_err(|e| format!("Row {row}: {e}"))
-                    })
-                    .find_first(Result::is_err)
-                    .unwrap_or(Ok(()))
-            })
         })
-        .map_err(PyValueError::new_err)?;
-        Ok(table)
     }
 }
 

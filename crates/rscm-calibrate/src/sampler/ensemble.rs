@@ -952,7 +952,7 @@ mod tests {
                 // Create output for x variable
                 let mut x_values = std::collections::HashMap::new();
                 for i in 0..20 {
-                    x_values.insert(crate::likelihood::time_key(i as f64), parameters[0]);
+                    x_values.insert(format!("{:.6}", i as f64), parameters[0]);
                 }
                 output.insert(
                     "x".to_string(),
@@ -965,7 +965,7 @@ mod tests {
                 // Create output for y variable
                 let mut y_values = std::collections::HashMap::new();
                 for i in 0..20 {
-                    y_values.insert(crate::likelihood::time_key(i as f64), parameters[1]);
+                    y_values.insert(format!("{:.6}", i as f64), parameters[1]);
                 }
                 output.insert(
                     "y".to_string(),
@@ -1115,14 +1115,18 @@ mod tests {
                     "x".to_string(),
                     VariableOutput {
                         name: "x".to_string(),
-                        values: vec![(0, parameters[0])].into_iter().collect(),
+                        values: vec![("0.000000".to_string(), parameters[0])]
+                            .into_iter()
+                            .collect(),
                     },
                 );
                 output.insert(
                     "y".to_string(),
                     VariableOutput {
                         name: "y".to_string(),
-                        values: vec![(0, parameters[1])].into_iter().collect(),
+                        values: vec![("0.000000".to_string(), parameters[1])]
+                            .into_iter()
+                            .collect(),
                     },
                 );
                 Ok(ModelOutput { variables: output })
@@ -1220,7 +1224,9 @@ mod tests {
                     "x".to_string(),
                     VariableOutput {
                         name: "x".to_string(),
-                        values: vec![(0, parameters[0])].into_iter().collect(),
+                        values: vec![("0.000000".to_string(), parameters[0])]
+                            .into_iter()
+                            .collect(),
                     },
                 );
                 Ok(ModelOutput { variables: output })
@@ -1289,7 +1295,9 @@ mod tests {
                         format!("x{}", i),
                         VariableOutput {
                             name: format!("x{}", i),
-                            values: vec![(0, param_val)].into_iter().collect(),
+                            values: vec![("0.000000".to_string(), param_val)]
+                                .into_iter()
+                                .collect(),
                         },
                     );
                 }
@@ -1374,14 +1382,18 @@ mod tests {
                     "x".to_string(),
                     VariableOutput {
                         name: "x".to_string(),
-                        values: vec![(0, parameters[0])].into_iter().collect(),
+                        values: vec![("0.000000".to_string(), parameters[0])]
+                            .into_iter()
+                            .collect(),
                     },
                 );
                 output.insert(
                     "y".to_string(),
                     VariableOutput {
                         name: "y".to_string(),
-                        values: vec![(0, parameters[1])].into_iter().collect(),
+                        values: vec![("0.000000".to_string(), parameters[1])]
+                            .into_iter()
+                            .collect(),
                     },
                 );
                 Ok(ModelOutput { variables: output })

@@ -1402,7 +1402,8 @@ class ParameterSpace:
         """
         Take a table of parameter values as members patched only as each runs.
 
-        Every row is checked as `patches` checks it, without making any patch,
+        Every row is checked as `patches` checks it,
+        building each patch and dropping it,
         so `run_ensemble` holds one patch per worker rather than one per member.
 
         Raises

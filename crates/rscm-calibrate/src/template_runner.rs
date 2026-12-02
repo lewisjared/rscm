@@ -299,12 +299,12 @@ mod tests {
         )
     }
 
-    fn bits(output: &ModelOutput) -> Vec<(i64, u64)> {
+    fn bits(output: &ModelOutput) -> Vec<(String, u64)> {
         let stock = output.get_variable("Stock").unwrap();
-        let mut values: Vec<(i64, u64)> = stock
+        let mut values: Vec<(String, u64)> = stock
             .values
             .iter()
-            .map(|(time, value)| (*time, value.to_bits()))
+            .map(|(time, value)| (time.clone(), value.to_bits()))
             .collect();
         values.sort();
         values
@@ -347,6 +347,35 @@ mod tests {
                 assert_eq!(value.to_bits(), full.values[time].to_bits());
             }
         }
+    }
+
+    #[test]
+    fn a_run_until_the_likelihoods_last_time_scores_as_a_full_run() {
+        use crate::likelihood::{GaussianLikelihood, LikelihoodFn};
+        use crate::target::Target;
+
+        let runner = runner(&["rate", "offset"], 2).unwrap();
+        let mut target = Target::new();
+        target
+            .add_variable("Stock")
+            .add(2003.0, 1.0, 0.1)
+            .unwrap()
+            .add(2008.9999999, 1.0, 0.1)
+            .unwrap();
+        let likelihood = GaussianLikelihood::new();
+        let sets = vec![vec![0.05, 0.1]];
+        let full = runner.run_batch(&sets).remove(0).unwrap();
+        let until = runner
+            .run_batch_until(&sets, likelihood.last_time(&target))
+            .remove(0)
+            .unwrap();
+        assert_eq!(
+            likelihood
+                .log_likelihood(&until, &target)
+                .unwrap()
+                .to_bits(),
+            likelihood.log_likelihood(&full, &target).unwrap().to_bits()
+        );
     }
 
     #[test]

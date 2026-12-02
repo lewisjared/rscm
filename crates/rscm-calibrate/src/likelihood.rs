@@ -11,8 +11,8 @@ use std::collections::HashMap;
 pub struct VariableOutput {
     /// Variable name
     pub name: String,
-    /// Values by time, keyed by [`time_key`]
-    pub values: HashMap<i64, f64>,
+    /// Time-indexed values (time -> value)
+    pub values: HashMap<String, f64>,
 }
 
 impl VariableOutput {
@@ -36,9 +36,11 @@ impl VariableOutput {
     }
 }
 
-/// A time as a map key, rounded to a millionth so nearby floats match.
-pub fn time_key(time: f64) -> i64 {
-    (time * 1e6).round() as i64
+/// Convert a time value to a string key for HashMap lookups.
+///
+/// This rounds to a reasonable precision to avoid floating-point comparison issues.
+fn time_key(time: f64) -> String {
+    format!("{:.6}", time)
 }
 
 /// Model output collection.
@@ -242,7 +244,8 @@ impl Default for GaussianLikelihood {
 
 impl LikelihoodFn for GaussianLikelihood {
     fn last_time(&self, target: &Target) -> Option<f64> {
-        target.time_range().map(|(_, end)| end)
+        // A model time up to a millionth later can share the last observation's time key.
+        target.time_range().map(|(_, end)| end + 1e-6)
     }
 
     fn log_likelihood(&self, output: &ModelOutput, target: &Target) -> Result<f64> {
@@ -342,7 +345,22 @@ mod tests {
         assert_eq!(likelihood.last_time(&target), None);
         target.add_variable("T").add(2020.0, 1.0, 0.1).unwrap();
         target.add_variable("OHC").add(2015.0, 1.0, 0.1).unwrap();
-        assert_eq!(likelihood.last_time(&target), Some(2020.0));
+        let end = likelihood.last_time(&target).unwrap();
+        assert!((2020.0..2020.00001).contains(&end), "{end}");
+    }
+
+    #[test]
+    fn gaussian_likelihood_reads_every_model_time_matching_the_last_observation() {
+        let likelihood = GaussianLikelihood::new();
+        let mut target = Target::new();
+        target
+            .add_variable("T")
+            .add(2019.9999999, 1.0, 0.1)
+            .unwrap();
+        let mut output = VariableOutput::new("T");
+        output.add(2020.0, 1.0);
+        assert_eq!(output.get(2019.9999999), Some(1.0));
+        assert!(likelihood.last_time(&target).unwrap() >= 2020.0);
     }
 
     #[test]

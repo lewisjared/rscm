@@ -478,3 +478,19 @@ def test_ar6_space_splits_an_array_pattern():
         parameter = space.get(f"rf_regions_no3[{i}]")
         assert parameter is not None
         assert parameter.default == value
+
+
+def test_ar6_patch_table_rejects_a_row_that_fails_to_rebuild(ar6_compiled):
+    spec, template, _ = ar6_compiled
+    space = magicc7.parameters(spec)
+    with pytest.raises(ValueError, match="Row 1: Component 'ClimateUDEB' could not be"):
+        space.patch_table(template, {"core_rlo": [1.0, -1.0]})
+
+
+@pytest.mark.parametrize("method", ["patches", "patch_table"])
+def test_ar6_patches_name_the_first_bad_row(ar6_compiled, method):
+    spec, template, _ = ar6_compiled
+    space = magicc7.parameters(spec)
+    table = {"core_rlo": [-1.0, 1.0], "pf_nbands": [1.0, 2.5]}
+    with pytest.raises(ValueError, match="Row 0: Component 'ClimateUDEB'"):
+        getattr(space, method)(template, table)
