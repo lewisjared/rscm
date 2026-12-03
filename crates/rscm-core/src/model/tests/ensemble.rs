@@ -4,8 +4,8 @@ use crate::component::{Component, InputState, OutputState, VariableDefinition};
 use crate::errors::{RSCMError, RSCMResult};
 use crate::interpolate::strategies::{InterpolationStrategy, PreviousStrategy};
 use crate::model::{
-    run_ensemble, run_members, Members, ModelBuilder, Parameter, ParameterKind, ParameterSpace,
-    Patch, Pool, Scenario, Template,
+    run_ensemble, run_members, EnsembleOptions, Members, ModelBuilder, Parameter, ParameterKind,
+    ParameterSpace, Patch, Pool, Scenario, Template,
 };
 use crate::spatial::ScalarGrid;
 use crate::state::{FourBoxSlice, StateValue};
@@ -73,7 +73,14 @@ fn time_axis() -> Arc<TimeAxis> {
 }
 
 fn scenario_data(scale: FloatValue) -> TimeseriesCollection {
-    let values: Vec<FloatValue> = (0..10).map(|i| i as FloatValue * scale).collect();
+    diverging_data(scale, 0)
+}
+
+/// Emissions of `0.5` per step up to step `from`, and of `scale` per step after.
+fn diverging_data(scale: FloatValue, from: usize) -> TimeseriesCollection {
+    let values: Vec<FloatValue> = (0..10)
+        .map(|i| i as FloatValue * if i < from { 0.5 } else { scale })
+        .collect();
     let emissions = Timeseries::new(
         Array1::from(values).insert_axis(Axis(1)),
         time_axis(),
@@ -258,7 +265,10 @@ fn an_ensemble_run_until_matches_a_full_run_up_to_its_end() {
         Members::Patches(&patches),
         &outputs(),
         &pool,
-        Some(2004.0),
+        EnsembleOptions {
+            end: Some(2004.0),
+            ..Default::default()
+        },
     )
     .unwrap();
 
@@ -296,7 +306,15 @@ fn a_table_of_members_runs_as_their_patches_do() {
         patcher: &patcher,
         values: values.view(),
     };
-    let lazy = run_members(&template, &scenarios, table, &outputs(), &pool, None).unwrap();
+    let lazy = run_members(
+        &template,
+        &scenarios,
+        table,
+        &outputs(),
+        &pool,
+        EnsembleOptions::default(),
+    )
+    .unwrap();
     let eager = run_ensemble(&template, &scenarios, &patches, &outputs(), &pool).unwrap();
     assert!(lazy.errors.is_empty());
     assert_eq!(
@@ -321,9 +339,113 @@ fn a_table_of_members_needs_its_own_template() {
         table,
         &outputs(),
         &Pool::default(),
-        None,
+        EnsembleOptions::default(),
     )
     .unwrap_err()
     .to_string();
     assert!(err.contains("another template"), "{err}");
+}
+
+fn share_history() -> EnsembleOptions {
+    EnsembleOptions {
+        share_history: true,
+        ..Default::default()
+    }
+}
+
+fn diverging_scenarios(template: &Template, scales: &[FloatValue]) -> Vec<Scenario> {
+    scales
+        .iter()
+        .map(|&scale| template.prepare(diverging_data(scale, 6)).unwrap())
+        .collect()
+}
+
+#[test]
+fn sharing_history_matches_running_each_member_bitwise() {
+    let template = template();
+    let scenarios = diverging_scenarios(&template, &[0.5, 1.7, 0.2]);
+    let patches = patches();
+    let output = run_members(
+        &template,
+        &scenarios,
+        Members::Patches(&patches),
+        &outputs(),
+        &Pool::new(Some(3)).unwrap(),
+        share_history(),
+    )
+    .unwrap();
+
+    assert!(output.errors.is_empty());
+    for (s, scenario) in scenarios.iter().enumerate() {
+        for (m, patch) in patches.iter().enumerate() {
+            let member = output.values.slice(numpy::ndarray::s![s, m, .., ..]);
+            assert_eq!(
+                bits(member.iter().copied()),
+                sequential(&template, scenario, patch),
+                "scenario {s}, member {m}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sharing_history_of_a_table_up_to_an_end_matches_running_each_member() {
+    let template = template();
+    let scenarios = diverging_scenarios(&template, &[0.5, 1.7, 0.2]);
+    let patcher = template.patcher(&rate_space(), &["rate"]).unwrap();
+    let values = Array1::from(vec![0.3, 1.1, 2.9]).insert_axis(Axis(1));
+    let table = Members::Table {
+        patcher: &patcher,
+        values: values.view(),
+    };
+    let pool = Pool::new(Some(2)).unwrap();
+    let run = |share_history, end| {
+        let options = EnsembleOptions { end, share_history };
+        run_members(&template, &scenarios, table, &outputs(), &pool, options).unwrap()
+    };
+
+    for end in [None, Some(2004.0), Some(2007.0)] {
+        let shared = run(true, end);
+        assert!(shared.errors.is_empty());
+        assert_eq!(
+            bits(shared.values.iter().copied()),
+            bits(run(false, end).values.iter().copied()),
+            "end {end:?}"
+        );
+    }
+}
+
+#[test]
+fn sharing_history_fails_every_scenario_of_a_member_failing_in_the_shared_steps() {
+    let template = template();
+    let scenarios = diverging_scenarios(&template, &[0.5, 1.7]);
+    let patches = vec![grow(0.3), grow(-1.0)];
+    let output = run_members(
+        &template,
+        &scenarios,
+        Members::Patches(&patches),
+        &outputs(),
+        &Pool::new(Some(2)).unwrap(),
+        share_history(),
+    )
+    .unwrap();
+
+    let failed: Vec<(usize, usize)> = output
+        .errors
+        .iter()
+        .map(|e| (e.scenario, e.member))
+        .collect();
+    assert_eq!(failed, vec![(0, 1), (1, 1)]);
+    for error in &output.errors {
+        assert!(error.error.to_string().contains("negative rate"));
+    }
+    for s in 0..2 {
+        let failed = output.values.slice(numpy::ndarray::s![s, 1, .., ..]);
+        assert!(failed.iter().all(|v| v.is_nan()));
+        let member = output.values.slice(numpy::ndarray::s![s, 0, .., ..]);
+        assert_eq!(
+            bits(member.iter().copied()),
+            sequential(&template, &scenarios[s], &patches[0])
+        );
+    }
 }

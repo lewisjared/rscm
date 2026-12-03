@@ -5,8 +5,8 @@ use std::sync::Mutex;
 use ndarray::ArrayView2;
 use rscm_core::errors::{close_matches, RSCMError, RSCMResult};
 use rscm_core::model::{
-    run_ensemble, run_members, EnsembleOutput, Members, ParameterKind, ParameterSpace, Patcher,
-    Pool, Scenario, Template,
+    run_ensemble, run_members, EnsembleOptions, EnsembleOutput, Members, ParameterKind,
+    ParameterSpace, Patcher, Pool, Scenario, Template,
 };
 
 use crate::likelihood::{ModelOutput, VariableOutput};
@@ -195,7 +195,10 @@ impl ModelRunner for TemplateRunner {
                 },
                 &self.outputs,
                 &self.pool,
-                end,
+                EnsembleOptions {
+                    end,
+                    ..Default::default()
+                },
             );
             match ensemble {
                 Ok(mut ensemble) => {

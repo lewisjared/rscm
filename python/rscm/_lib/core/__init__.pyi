@@ -1534,6 +1534,7 @@ def run_ensemble(
     *,
     n_threads: int | None = None,
     pool: ThreadPool | None = None,
+    share_history: bool = False,
 ) -> EnsembleOutput:
     """
     Run every pair of scenarios and patches of a template in parallel.
@@ -1559,6 +1560,11 @@ def run_ensemble(
         Number of threads, or None for one per core.
     pool
         Pool to run on instead of ``n_threads``.
+    share_history
+        Run the steps every scenario's prescribed data agrees on once per member,
+        then continue each scenario from them.
+        The results are the same, bitwise, unless a component reads prescribed data
+        more than a step ahead or its initialise hook reads data past those steps.
 
     Raises
     ------

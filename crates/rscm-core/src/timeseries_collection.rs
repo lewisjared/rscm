@@ -221,6 +221,28 @@ impl TimeseriesData {
         }
     }
 
+    /// The first time step whose values differ from `other`'s, bit for bit, or None if none does.
+    ///
+    /// Data on another grid or of another length differs from the first step.
+    pub(crate) fn first_difference(&self, other: &TimeseriesData) -> Option<usize> {
+        let (a, b) = match (self, other) {
+            (TimeseriesData::Scalar(a), TimeseriesData::Scalar(b)) => (a.values(), b.values()),
+            (TimeseriesData::FourBox(a), TimeseriesData::FourBox(b)) => (a.values(), b.values()),
+            (TimeseriesData::Hemispheric(a), TimeseriesData::Hemispheric(b)) => {
+                (a.values(), b.values())
+            }
+            _ => return Some(0),
+        };
+        if a.shape() != b.shape() {
+            return Some(0);
+        }
+        a.outer_iter().zip(b.outer_iter()).position(|(x, y)| {
+            x.iter()
+                .zip(y.iter())
+                .any(|(p, q)| p.to_bits() != q.to_bits())
+        })
+    }
+
     /// Copy the time steps before `end` from `other`, which must have the same grid and length.
     pub(crate) fn copy_steps_from(&mut self, other: &TimeseriesData, end: usize) {
         match (self, other) {
