@@ -801,7 +801,7 @@ impl Template {
 }
 
 /// A member's own instance of `component`, or `None` when members share it.
-fn member_instance(label: &str, component: &C) -> RSCMResult<Option<C>> {
+pub(super) fn member_instance(label: &str, component: &C) -> RSCMResult<Option<C>> {
     component.member_instance().map_err(|e| match e {
         RSCMError::Interrupt(_) => e,
         _ => RSCMError::Error(format!("Could not copy component {label}: {e}")),

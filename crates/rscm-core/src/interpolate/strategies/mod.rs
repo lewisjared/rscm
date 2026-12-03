@@ -106,7 +106,7 @@ where
     ) -> RSCMResult<Ay::Elem>;
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum InterpolationStrategy {
     Linear(LinearSplineStrategy),
     Next(NextStrategy),

@@ -2,6 +2,7 @@
 
 use super::builder::ModelBuilder;
 use super::runtime::Model;
+use super::template::member_instance;
 use super::types::C;
 use crate::component::{Component, ComponentState, TimeseriesType};
 use crate::errors::{RSCMError, RSCMResult};
@@ -306,13 +307,24 @@ impl Model {
     /// Continue `prefix`'s run, whose [`Self::saved_states`] are `states`, in this model,
     /// which has just been instantiated from the same template with the same patch.
     ///
-    /// Takes `prefix`'s values up to its step, as a branch does, so this model's later prescribed data drives it.
+    /// Takes `prefix`'s values up to its step, as a branch does, so this model's later prescribed data drives it,
+    /// and a copy of each component `prefix` runs its own instance of, as that instance is now.
     pub(super) fn continue_from(
         mut self,
         prefix: &Model,
         states: &BTreeMap<String, serde_json::Value>,
     ) -> RSCMResult<Model> {
         self.load_values_from(&prefix.collection, prefix.time_index, Load::History);
+        for step in &prefix.step_plan.steps {
+            let current = &prefix.components[step.node];
+            if Arc::ptr_eq(&self.components[step.node], current) {
+                continue;
+            }
+            let label = &step.label;
+            let instance = member_instance(label, current)?.unwrap_or_else(|| current.clone());
+            Arc::make_mut(&mut self.builder).replace_component(label, instance.clone())?;
+            self.components[step.node] = instance;
+        }
         self.load_states(states)?;
         self.time_index = prefix.time_index;
         Ok(self)

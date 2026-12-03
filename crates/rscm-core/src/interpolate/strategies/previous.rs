@@ -34,7 +34,7 @@ use numpy::Ix1;
 /// that the y-values are shifted to the right compared to the time-values.
 /// As a result, y(size(y)) is only used for (forward) extrapolation,
 /// it isn't actually used in the interpolation domain at all.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct PreviousStrategy {
     extrapolate: bool,
 }
