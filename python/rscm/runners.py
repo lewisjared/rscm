@@ -248,13 +248,18 @@ def run_ensemble(  # noqa: PLR0913
     # An output no group stores goes to every group, so the run names it.
     stored = [set(compiled.template.variables) for _, compiled, _ in prepared]
     anywhere = set().union(*stored)
-    wanted = [[o for o in outputs if o in have or o not in anywhere] for have in stored]
+    wanted = [
+        [i for i, o in enumerate(outputs) if o in have or o not in anywhere]
+        for have in stored
+    ]
 
     def run(
         group: tuple[list[int], Compiled, Sequence[Patch] | PatchTable],
-        kept: list[str],
-    ) -> tuple[list[int], EnsembleOutput]:
+        columns: list[int],
+    ) -> tuple[list[int], list[int], EnsembleOutput]:
         rows, compiled, patches = group
+        # A group storing none of the outputs still runs, so its members' errors show.
+        kept = [outputs[i] for i in columns] or compiled.template.variables[:1]
         out = _run_ensemble(
             compiled.template,
             [compiled.scenarios[name] for name in names],
@@ -262,22 +267,21 @@ def run_ensemble(  # noqa: PLR0913
             kept,
             pool=pool,
         )
-        return rows, out
+        return rows, columns, out
 
     # Every group's runs share the pool, so one group's tail does not leave it idle.
     with ThreadPoolExecutor(len(prepared)) as executor:
         runs = list(executor.map(run, prepared, wanted))
 
-    time = runs[0][1].time
+    time = runs[0][2].time
     values = np.full((len(names), n, len(outputs), len(time)), np.nan)
     units: dict[str, str] = {}
     labels = _labels(members, n)
     errors = []
-    column = {o: i for i, o in enumerate(outputs)}
-    for rows, out in runs:
-        columns = [column[o] for o in out.outputs]
-        values[:, np.asarray(rows)[:, None], columns] = out.values
-        units.update(zip(out.outputs, out.units))
+    for rows, columns, out in runs:
+        kept = len(columns)
+        values[:, np.asarray(rows)[:, None], columns] = out.values[:, :, :kept]
+        units.update(zip(out.outputs[:kept], out.units[:kept]))
         errors += [(s, rows[m], msg) for s, m, msg in out.errors]
     return EnsembleResult(
         values=values,
