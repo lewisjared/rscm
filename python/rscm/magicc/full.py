@@ -1702,9 +1702,12 @@ def _column_fails(
     check: Callable[[NDArray[np.float64]], NDArray[np.bool_]], column: Sequence[Any]
 ) -> NDArray[np.bool_]:
     try:
-        return check(np.asarray(column, dtype=np.float64))
+        fails = check(np.asarray(column, dtype=np.float64))
     except (TypeError, ValueError, OverflowError):
+        fails = None
+    if fails is None or fails.shape != (len(column),):
         return np.ones(len(column), dtype=np.bool_)
+    return fails
 
 
 def _not_positive(values: NDArray[np.float64]) -> NDArray[np.bool_]:

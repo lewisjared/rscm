@@ -468,11 +468,12 @@ def test_ar6_member_checks_match_checking_each_member(ar6_compiled):
     for key, column in table.items():
         values = _BAD_LISTS if isinstance(column[0], list) else _BAD_NUMBERS
         for value in values:
-            columns = {**table, key: [column[0], value, column[2]]}
-            expected = _per_member_issues(translation, columns)
-            got = _issues(lambda c=columns: magicc7._check_members(translation, c))
-            if got != expected:
-                mismatched.append((key, value))
+            for bad in ([column[0], value, column[2]], [value] * 3):
+                columns = {**table, key: bad}
+                expected = _per_member_issues(translation, columns)
+                got = _issues(lambda c=columns: magicc7._check_members(translation, c))
+                if got != expected:
+                    mismatched.append((key, bad))
     assert mismatched == []
 
 
