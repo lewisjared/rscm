@@ -239,8 +239,8 @@ impl TerrestrialCarbon {
             return 1.0;
         }
 
-        // Wigley (1993) Eq A5: derive B_ee
-        let bee = (ar / br - r) / ((r - 1.0) * ar);
+        // Wigley (1993) Eq A5, divided in MAGICC7's order so the result matches to the bit.
+        let bee = (ar / br - r) / (r - 1.0) / ar;
 
         let dr = co2 - zero;
         let cr = co2_ref - zero;
@@ -258,10 +258,16 @@ impl TerrestrialCarbon {
     /// $$\beta_{sig} = A / (1 + \exp(-(CO_2 - CO_{2,ref,sig}) / B))$$
     ///
     /// Requires `beta > 1.0` for meaningful sigmoid fertilisation. If `beta <= 1.0`,
-    /// the asymptote is clamped to just above 1.0 and the sigmoid provides no
+    /// the asymptote is `1 + 1e-6`, as in MAGICC7, and the sigmoid provides almost no
     /// fertilisation enhancement.
     fn fert_sigmoid(&self, co2: FloatValue, co2_ref: FloatValue) -> FloatValue {
-        let a = self.parameters.fertilisation_factor.max(1.0 + 1e-10);
+        let factor = self.parameters.fertilisation_factor;
+        // MAGICC7 writes this offset as `1E-6`, a single-precision literal.
+        let a = if factor <= 1.0 {
+            1.0 + FloatValue::from(1e-6_f32)
+        } else {
+            factor
+        };
         let b = self.parameters.fertilisation_factor2;
 
         if b.abs() < 1e-15 {
@@ -280,8 +286,8 @@ impl TerrestrialCarbon {
     fn fertilisation_factor(&self, co2: FloatValue, co2_ref: FloatValue) -> FloatValue {
         use crate::parameters::FertilisationMethod;
 
-        let result = match &self.parameters.fertilisation_method {
-            FertilisationMethod::None => return 1.0,
+        match &self.parameters.fertilisation_method {
+            FertilisationMethod::None => 1.0,
             FertilisationMethod::Logarithmic => self.fert_logarithmic(co2, co2_ref),
             FertilisationMethod::Gifford => self.fert_gifford(co2, co2_ref),
             FertilisationMethod::Sigmoid => self.fert_sigmoid(co2, co2_ref),
@@ -297,9 +303,7 @@ impl TerrestrialCarbon {
                         + w * self.fert_sigmoid(co2, co2_ref)
                 }
             }
-        };
-
-        result.max(0.1) // Floor to prevent negative/zero fertilisation
+        }
     }
 
     /// Calculate temperature effect multiplier.
@@ -339,18 +343,25 @@ impl TerrestrialCarbon {
     /// Update a carbon pool using implicit trapezoidal integration.
     ///
     /// $$C_{n+1} = \frac{C_n (1 - 0.5 k_{eff} \Delta t) + F_{in} \Delta t}{1 + 0.5 k_{eff} \Delta t}$$
+    ///
+    /// MAGICC7 floors only the plant pool at zero, so only that call sets `non_negative`.
     fn implicit_pool_step(
         pool_current: FloatValue,
         tau: FloatValue,
         flux_in: FloatValue,
         temp_factor: FloatValue,
         dt: FloatValue,
+        non_negative: bool,
     ) -> (FloatValue, FloatValue) {
         let k_eff = (1.0 / tau) * temp_factor;
         let half_k = 0.5 * k_eff * dt;
 
         let new_pool = ((1.0 - half_k) * pool_current + flux_in * dt) / (1.0 + half_k);
-        let new_pool = new_pool.at_least(0.0);
+        let new_pool = if non_negative {
+            new_pool.at_least(0.0)
+        } else {
+            new_pool
+        };
 
         // Turnover flux (average over step)
         let turnover = 0.5 * k_eff * (pool_current + new_pool);
@@ -373,8 +384,7 @@ impl TerrestrialCarbon {
             return 100.0;
         }
         let numerator = pool_pi - norgrwth_frac * defo_frac * cumulative_landuse;
-        let tau = numerator / flux_pi;
-        tau.max(1.0) // Floor at 1 year for stability
+        numerator / flux_pi
     }
 
     /// Advance a set of 3 pools by one step.
@@ -399,7 +409,7 @@ impl TerrestrialCarbon {
         let npp_to_plant = npp * self.parameters.npp_to_plant_fraction;
         let flux_in_plant = npp_to_plant - respiration - gross_defo[0];
         let (new_plant, turnover_plant) =
-            Self::implicit_pool_step(plant, tau_plant, flux_in_plant, 1.0, dt);
+            Self::implicit_pool_step(plant, tau_plant, flux_in_plant, 1.0, dt, true);
 
         let npp_to_detritus = npp * self.parameters.npp_to_detritus_fraction;
         let flux_in_detritus = npp_to_detritus
@@ -411,6 +421,7 @@ impl TerrestrialCarbon {
             flux_in_detritus,
             temp_factor_detritus,
             dt,
+            false,
         );
 
         let npp_to_soil = npp * self.parameters.npp_to_soil_fraction();
@@ -418,7 +429,7 @@ impl TerrestrialCarbon {
         let detritus_to_soil = self.parameters.detritus_to_soil_fraction * turnover_detritus;
         let flux_in_soil = npp_to_soil + plant_to_soil + detritus_to_soil - gross_defo[2];
         let (new_soil, turnover_soil) =
-            Self::implicit_pool_step(soil, tau_soil, flux_in_soil, temp_factor_soil, dt);
+            Self::implicit_pool_step(soil, tau_soil, flux_in_soil, temp_factor_soil, dt, false);
 
         (
             [new_plant, new_detritus, new_soil],
@@ -619,7 +630,6 @@ impl TerrestrialCarbon {
             // Re-advance no-feedback pool with gross deforestation
             new_nf_pools[0] =
                 (nf_pool * (1.0 - half_k) + nf_net_flux_plant - gross_defo[0]) / (1.0 + half_k);
-            new_nf_pools[0] = new_nf_pools[0].at_least(0.0);
         }
 
         // No-feedback plant turnover uses preliminary pool (before gross defo),
@@ -649,7 +659,6 @@ impl TerrestrialCarbon {
 
             new_nf_pools[1] =
                 (nf_pool * (1.0 - half_k) + nf_net_flux - gross_defo[1]) / (1.0 + half_k);
-            new_nf_pools[1] = new_nf_pools[1].at_least(0.0);
         }
 
         // No-feedback detritus turnover for soil (uses preliminary pool)
@@ -676,7 +685,6 @@ impl TerrestrialCarbon {
 
             new_nf_pools[2] =
                 (nf_pool * (1.0 - half_k) + nf_net_flux - gross_defo[2]) / (1.0 + half_k);
-            new_nf_pools[2] = new_nf_pools[2].at_least(0.0);
         }
 
         // Step 13: Advance main pools with feedbacks using gross deforestation
