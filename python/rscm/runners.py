@@ -259,7 +259,9 @@ def run_ensemble(  # noqa: PLR0913
     ) -> tuple[list[int], list[int], EnsembleOutput]:
         rows, compiled, patches = group
         # A group storing none of the outputs still runs, so its members' errors show.
-        kept = [outputs[i] for i in columns] or compiled.template.variables[:1]
+        kept = [outputs[i] for i in columns]
+        if outputs and not kept:
+            kept = compiled.template.variables[:1]
         out = _run_ensemble(
             compiled.template,
             [compiled.scenarios[name] for name in names],

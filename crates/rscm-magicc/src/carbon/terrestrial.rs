@@ -738,6 +738,25 @@ impl TerrestrialCarbon {
         }
     }
 
+    /// Reject initial pools that would give a zero or negative turnover time.
+    ///
+    /// MAGICC7 writes NaN for these instead.
+    fn check_initial_pools(&self) -> RSCMResult<()> {
+        let p = &self.parameters;
+        for (name, pool) in [
+            ("plant_pool_pi", p.plant_pool_pi),
+            ("detritus_pool_pi", p.detritus_pool_pi),
+            ("soil_pool_pi", p.soil_pool_pi),
+        ] {
+            if pool.is_nan() || pool <= 0.0 {
+                return Err(RSCMError::Error(format!(
+                    "invalid {name}: must be positive, got {pool}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Internal solve used by both `solve()` and `solve_with_state()`.
     fn solve_impl(
         &self,
@@ -753,6 +772,7 @@ impl TerrestrialCarbon {
                 "TerrestrialCarbon only supports annual steps (dt=1.0), got dt={dt}"
             )));
         }
+        self.check_initial_pools()?;
         let inputs = TerrestrialCarbonInputs::from_input_state(input_state);
 
         let co2 = inputs.co2_concentration.get();
@@ -960,6 +980,17 @@ mod tests {
         assert!(built.parameters.npp_to_plant_fraction < 0.7);
         assert_eq!(format!("{patched:?}"), format!("{built:?}"));
         assert_eq!(serde_json::to_value(&patched).unwrap(), json);
+    }
+
+    #[test]
+    fn test_rejects_an_empty_initial_pool() {
+        let component = TerrestrialCarbon::from_parameters(TerrestrialCarbonParameters {
+            detritus_pool_pi: 0.0,
+            ..TerrestrialCarbonParameters::default()
+        });
+        let err = component.check_initial_pools().unwrap_err();
+        assert!(err.to_string().contains("detritus_pool_pi"), "{err}");
+        assert!(TerrestrialCarbon::new().check_initial_pools().is_ok());
     }
 
     #[test]

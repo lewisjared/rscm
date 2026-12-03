@@ -145,3 +145,16 @@ def test_a_repeated_output_fills_every_column():
     )
     np.testing.assert_array_equal(result.values[0, 0, 0], result.values[0, 0, 1])
     assert np.isfinite(result.values[0, 0, 0]).all()
+
+
+def test_no_outputs_is_rejected():
+    run = full_run.load_default()
+    with pytest.raises(ValueError):
+        rscm.run_ensemble(
+            magicc7,
+            structure(),
+            {"ssp245": full_run.magicc7_emissions(run)},
+            full_run.ar6_table(full_run.AR6_MEMBERS[:1]),
+            [],
+            run.time_axis,
+        )
