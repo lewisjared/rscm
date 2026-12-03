@@ -25,6 +25,8 @@ climate models.
   makes one member's [Patch][] from values by name,
   and [ParameterSpace.patches][rscm.core.ParameterSpace.patches]
   makes one per row of a table.
+  [ParameterSpace.patch_table][rscm.core.ParameterSpace.patch_table]
+  makes a [PatchTable][] instead, whose members are patched only as they run.
 - [run_ensemble][rscm.core.run_ensemble] runs every scenario and patch of a template
   in parallel into an [EnsembleOutput][] of the named outputs.
 - [ThreadPool][] keeps one set of threads for many of those calls.
@@ -103,6 +105,7 @@ from rscm._lib.core import (
     ParameterKind,
     ParameterSpace,
     Patch,
+    PatchTable,
     PrescribedInput,
     PrescribedLayout,
     PythonComponent,
@@ -161,6 +164,7 @@ __all__ = [
     "ParameterKind",
     "ParameterSpace",
     "Patch",
+    "PatchTable",
     "PrescribedInput",
     "PrescribedLayout",
     "PythonComponent",

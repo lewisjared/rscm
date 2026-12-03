@@ -451,11 +451,19 @@ impl ModelRunner for AnyRunner {
     }
 
     fn run_batch(&self, parameter_sets: &[Vec<f64>]) -> Vec<Result<ModelOutput>> {
+        self.run_batch_until(parameter_sets, None)
+    }
+
+    fn run_batch_until(
+        &self,
+        parameter_sets: &[Vec<f64>],
+        end: Option<f64>,
+    ) -> Vec<Result<ModelOutput>> {
         match self {
             Self::Function(runner) => runner.run_batch(parameter_sets),
             Self::Template(runner) => {
                 runner.check_signals();
-                runner.0.run_batch(parameter_sets)
+                runner.0.run_batch_until(parameter_sets, end)
             }
         }
     }

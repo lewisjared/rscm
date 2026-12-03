@@ -602,6 +602,8 @@ class Runner:
     The template is compiled and the scenario prepared once,
     so a proposal costs a patch and a run, with no model rebuilt.
     Each output is taken as its global mean for a grid variable, skipping NaN values.
+    An `EnsembleSampler` stops each run at the target's last observation,
+    because its likelihood reads nothing later.
 
     It takes one of two forms:
 

@@ -15,6 +15,7 @@ from rscm.core import (
     Template,
     Timeseries,
     TimeseriesCollection,
+    run_ensemble,
 )
 from rscm.example_components import LinearConcentration
 from rscm.spec import ComponentSpec, ModelSpec
@@ -174,6 +175,32 @@ def test_patches_match_hand_built_patches(template, space, time_axis, table):
 def test_an_empty_table_makes_no_patches(template, space):
     assert space.patches(template, {}) == []
     assert space.patches(template, {"lambda0": []}) == []
+
+
+def test_a_patch_table_makes_the_patches_patches_does(template, space, time_axis):
+    table = space.patch_table(template, ROWS)
+    assert len(table) == 3
+    assert table.names == list(ROWS)
+    for row, patch in enumerate(table):
+        values = {name: column[row] for name, column in ROWS.items()}
+        assert_same_members(template, time_axis, patch, hand_built(**values))
+    assert_same_members(template, time_axis, table[-1], table[2])
+    with pytest.raises(IndexError, match="member 3 is out of range"):
+        table[3]
+
+
+def test_a_patch_table_runs_as_its_patches_do(template, space, time_axis):
+    scenario = template.prepare(collection(time_axis))
+    table = space.patch_table(template, ROWS)
+    lazy = run_ensemble(template, [scenario], table, [TEMPERATURE])
+    eager = run_ensemble(template, [scenario], list(table), [TEMPERATURE])
+    np.testing.assert_array_equal(lazy.values, eager.values)
+
+
+def test_a_patch_table_checks_every_row(template, space):
+    table = {"lambda0": [1.0, 2.0], "ssp": [0.0, 1.0]}
+    with pytest.raises(ValueError, match="Row 0: Parameter 'ssp' is a Scenario"):
+        space.patch_table(template, table)
 
 
 @pytest.mark.parametrize(

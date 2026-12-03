@@ -1,12 +1,20 @@
+use std::sync::Arc;
+
+use ndarray::Array2;
 use numpy::PyReadonlyArray1;
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use rayon::prelude::*;
 
-use crate::model::{Parameter, ParameterKind, ParameterSpace, ParameterTarget, Patch};
+use crate::model::{
+    Members, Parameter, ParameterKind, ParameterSpace, ParameterTarget, Patch, Patcher,
+};
+use crate::python::pool::resolve_pool;
+use crate::python::resolve_index;
 use crate::python::template::{PyPatch, PyTemplate};
 use crate::timeseries::FloatValue;
+use std::borrow::Cow;
 
 /// One named parameter, the component fields it sets and the initial values it sets.
 #[pyclass(module = "rscm._lib.core", frozen, eq)]
@@ -172,6 +180,55 @@ impl PyParameterSpace {
         template: PyRef<'_, PyTemplate>,
         table: &Bound<'_, PyAny>,
     ) -> PyResult<Vec<PyPatch>> {
+        let table = self.table(py, template, table)?;
+        let pool = resolve_pool(None, None)?;
+        let patches = py.detach(|| {
+            pool.install(|| {
+                (0..table.values.nrows())
+                    .into_par_iter()
+                    .map(|row| table.patch(row))
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .collect::<Result<Vec<Patch>, String>>()
+            })
+        });
+        patches
+            .map(|patches| patches.into_iter().map(PyPatch).collect())
+            .map_err(PyValueError::new_err)
+    }
+
+    /// The rows of `table` as members whose patches are made as each runs, checking every row.
+    fn patch_table(
+        &self,
+        py: Python<'_>,
+        template: PyRef<'_, PyTemplate>,
+        table: &Bound<'_, PyAny>,
+    ) -> PyResult<PyPatchTable> {
+        let table = self.table(py, template, table)?;
+        let pool = resolve_pool(None, None)?;
+        // Each patch is built and dropped, so a row that fails to rebuild fails here, not mid-run.
+        py.detach(|| {
+            pool.install(|| {
+                (0..table.values.nrows())
+                    .into_par_iter()
+                    .map(|row| table.patch(row).map(drop))
+                    .find_first(Result::is_err)
+                    .unwrap_or(Ok(()))
+            })
+        })
+        .map_err(PyValueError::new_err)?;
+        Ok(table)
+    }
+}
+
+impl PyParameterSpace {
+    /// The rows of `table` as members, checking the columns and names but not the values.
+    fn table(
+        &self,
+        py: Python<'_>,
+        template: PyRef<'_, PyTemplate>,
+        table: &Bound<'_, PyAny>,
+    ) -> PyResult<PyPatchTable> {
         let columns = columns(py, table)?;
         let rows = columns.first().map_or(0, |(_, column)| column.len());
         if let Some((name, column)) = columns.iter().find(|(_, c)| c.len() != rows) {
@@ -183,25 +240,110 @@ impl PyParameterSpace {
         }
         let template = &template.0;
         let space = &self.0;
-        let patches = py.detach(|| {
-            (0..rows)
-                .into_par_iter()
-                .map(|row| {
-                    let values: Vec<(&str, FloatValue)> = columns
-                        .iter()
-                        .map(|(name, column)| (name.as_str(), column[row]))
-                        .collect();
-                    template
-                        .patch(space, &values)
-                        .map_err(|e| format!("Row {row}: {e}"))
-                })
-                .collect::<Vec<_>>()
-                .into_iter()
-                .collect::<Result<Vec<Patch>, String>>()
+        // A table with no rows has no members to patch, so its names go unchecked.
+        let columns = if rows == 0 { Vec::new() } else { columns };
+        let names: Vec<&str> = columns.iter().map(|(name, _)| name.as_str()).collect();
+        let patcher = template
+            .patcher(space, &names)
+            .map_err(|e| PyValueError::new_err(format!("Row 0: {e}")))?;
+        let values = Array2::from_shape_fn((rows, columns.len()), |(row, column)| {
+            columns[column].1[row]
         });
-        patches
-            .map(|patches| patches.into_iter().map(PyPatch).collect())
+        Ok(PyPatchTable {
+            patcher: Arc::new(patcher),
+            values: Arc::new(values),
+        })
+    }
+}
+
+/// Members of an ensemble as rows of parameter values,
+/// each patched only while it runs, so an ensemble does not hold every member's patch.
+#[pyclass(module = "rscm._lib.core", frozen)]
+#[pyo3(name = "PatchTable")]
+#[derive(Clone)]
+pub struct PyPatchTable {
+    pub patcher: Arc<Patcher>,
+    /// One row per member, one column per name of the patcher.
+    pub values: Arc<Array2<FloatValue>>,
+}
+
+impl PyPatchTable {
+    pub fn members(&self) -> Members<'_> {
+        Members::Table {
+            patcher: &self.patcher,
+            values: self.values.view(),
+        }
+    }
+
+    fn patch(&self, row: usize) -> Result<Patch, String> {
+        self.members()
+            .patch(row)
+            .map(Cow::into_owned)
+            .map_err(|e| format!("Row {row}: {e}"))
+    }
+}
+
+/// Each member's patch of a [`PyPatchTable`], made as it is reached.
+#[pyclass(module = "rscm._lib.core", frozen)]
+#[pyo3(name = "PatchTableIterator")]
+pub struct PyPatchTableIterator {
+    table: PyPatchTable,
+    next: std::sync::atomic::AtomicUsize,
+}
+
+#[pymethods]
+impl PyPatchTableIterator {
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<PyPatch>> {
+        let row = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if row >= self.table.values.nrows() {
+            return Ok(None);
+        }
+        py.detach(|| self.table.patch(row))
+            .map(|patch| Some(PyPatch(patch)))
             .map_err(PyValueError::new_err)
+    }
+}
+
+#[pymethods]
+impl PyPatchTable {
+    fn __len__(&self) -> usize {
+        self.values.nrows()
+    }
+
+    /// The patch of member `index`.
+    fn __getitem__(&self, py: Python<'_>, index: isize) -> PyResult<PyPatch> {
+        let n = self.values.nrows();
+        let row = resolve_index(index, n).ok_or_else(|| {
+            PyIndexError::new_err(format!("member {index} is out of range for {n} members"))
+        })?;
+        py.detach(|| self.patch(row))
+            .map(PyPatch)
+            .map_err(PyValueError::new_err)
+    }
+
+    fn __iter__(&self) -> PyPatchTableIterator {
+        PyPatchTableIterator {
+            table: self.clone(),
+            next: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// The parameter names, one per column of values.
+    #[getter]
+    fn names(&self) -> Vec<String> {
+        self.patcher.names().to_vec()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "PatchTable(members={}, names={:?})",
+            self.values.nrows(),
+            self.patcher.names()
+        )
     }
 }
 

@@ -458,6 +458,16 @@ impl Model {
         Ok(())
     }
 
+    /// Run until every value at times up to `end` is computed, returning the first error.
+    ///
+    /// Stops one step past `end`, so storage at later times may be partly filled.
+    pub fn try_run_until(&mut self, end: Time) -> RSCMResult<()> {
+        while self.time_index + 1 < self.time_axis.len() && self.current_time() <= end {
+            self.try_step()?;
+        }
+        Ok(())
+    }
+
     /// Create a diagram that represents the component graph.
     ///
     /// Useful for debugging.

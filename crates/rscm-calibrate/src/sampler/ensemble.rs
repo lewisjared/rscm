@@ -5,7 +5,7 @@
 
 use super::{Chain, ProgressInfo, SamplerState, StretchMove, WalkerInit};
 use crate::{
-    likelihood::{log_posterior, LikelihoodFn, ModelOutput},
+    likelihood::{log_posterior_batch, LikelihoodFn},
     model_runner::{ModelRunner, ParameterOrder},
     no_valid_reason,
     parameter_set::ParameterSet,
@@ -14,7 +14,6 @@ use crate::{
     Error, Failures, Result,
 };
 use ndarray::Array1;
-use rayon::prelude::*;
 use std::path::Path;
 
 /// Affine-invariant ensemble sampler for Bayesian parameter estimation.
@@ -38,7 +37,7 @@ use std::path::Path;
 ///
 /// # Performance
 ///
-/// - **Parallel model evaluation**: All walker proposals evaluated in parallel via rayon
+/// - **Batched model evaluation**: Each half-step's proposals go to the runner as one batch
 /// - **Affine invariance**: No manual tuning of proposal distributions needed
 /// - **Efficient exploration**: Multiple walkers sample different regions simultaneously
 ///
@@ -156,43 +155,24 @@ impl<R: ModelRunner + Sync, L: LikelihoodFn + Sync> EnsembleSampler<R, L> {
         self.default_n_walkers
     }
 
-    /// Compute log posterior for multiple parameter vectors in parallel.
+    /// Compute log posterior for multiple parameter vectors, running the model for them as one batch.
     ///
     /// log_posterior = log_prior + log_likelihood.
     /// A point outside the prior support is `Ok(-inf)`.
     /// A failed prior, model or likelihood evaluation is `Err`.
     /// The model only runs for points inside the prior support.
     fn try_log_posterior_batch(&self, parameter_sets: &[Vec<f64>]) -> Vec<Result<f64>> {
-        let in_support: Vec<bool> = parameter_sets
-            .iter()
-            .map(|p| self.parameters.log_prior(p).is_ok_and(|lp| lp.is_finite()))
-            .collect();
-        let runner_sets: Vec<Vec<f64>> = parameter_sets
-            .iter()
-            .zip(&in_support)
-            .filter(|(_, &run)| run)
-            .map(|(p, _)| self.order.apply(p).into_owned())
-            .collect();
-        let mut outputs = self.runner.run_batch(&runner_sets).into_iter();
-        let outputs: Vec<Option<Result<ModelOutput>>> = in_support
-            .iter()
-            .map(|&run| if run { outputs.next() } else { None })
-            .collect();
-
-        parameter_sets
-            .par_iter()
-            .zip(outputs.into_par_iter())
-            .map(|(parameters, output)| {
-                log_posterior(
-                    &self.parameters,
-                    parameters,
-                    || output.expect("the model ran for every point in the prior support"),
-                    &self.likelihood,
-                    &self.target,
-                )
-                .map(|(log_posterior, _)| log_posterior)
-            })
-            .collect()
+        log_posterior_batch(
+            &self.parameters,
+            &self.order,
+            &self.runner,
+            &self.likelihood,
+            &self.target,
+            parameter_sets,
+        )
+        .into_iter()
+        .map(|result| result.map(|(log_posterior, _)| log_posterior))
+        .collect()
     }
 
     /// Log posteriors for proposals, where a failed evaluation rejects the proposal.
@@ -235,7 +215,7 @@ impl<R: ModelRunner + Sync, L: LikelihoodFn + Sync> EnsembleSampler<R, L> {
     /// Performs MCMC sampling using the affine-invariant ensemble algorithm.
     /// Walkers are initialised according to `init`, then evolved through
     /// `n_iterations` of the stretch move algorithm. All model evaluations
-    /// are parallelised via rayon.
+    /// go to the runner in batches of half the walkers.
     ///
     /// # Arguments
     ///

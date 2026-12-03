@@ -4,11 +4,11 @@
 //! of model parameters by maximising the likelihood function.
 
 use crate::{
-    likelihood::{log_posterior, LikelihoodFn},
+    likelihood::{log_posterior, log_posterior_batch, LikelihoodFn},
     model_runner::{ModelRunner, ParameterOrder},
     parameter_set::ParameterSet,
     target::Target,
-    Result,
+    Error, Result,
 };
 
 /// Point estimator for finding optimal parameter sets.
@@ -118,6 +118,35 @@ impl<R: ModelRunner, L: LikelihoodFn> PointEstimator<R, L> {
         self.evaluated_log_likelihoods.push(log_likelihood);
 
         result.map(|(log_posterior, _)| log_posterior)
+    }
+
+    /// [`Self::try_evaluate`] for many points, running the model for them as one batch.
+    ///
+    /// Results and the history are in the order of `parameter_sets`, ending at an interrupt.
+    pub(crate) fn try_evaluate_batch(
+        &mut self,
+        parameter_sets: &[Vec<f64>],
+    ) -> Vec<Result<(f64, f64)>> {
+        let batch = log_posterior_batch(
+            &self.parameters,
+            &self.order,
+            &self.runner,
+            &self.likelihood,
+            &self.target,
+            parameter_sets,
+        );
+        let mut results = Vec::with_capacity(batch.len());
+        for (parameters, result) in parameter_sets.iter().zip(batch) {
+            self.evaluated_parameters.push(parameters.clone());
+            self.evaluated_log_likelihoods
+                .push(result.as_ref().map_or(f64::NEG_INFINITY, |&(_, ll)| ll));
+            let interrupted = matches!(result, Err(Error::Interrupted(_)));
+            results.push(result);
+            if interrupted {
+                break;
+            }
+        }
+        results
     }
 
     fn log_posterior_and_likelihood(&self, parameters: &[f64]) -> Result<(f64, f64)> {

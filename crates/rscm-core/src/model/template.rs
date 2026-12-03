@@ -19,7 +19,7 @@ use crate::timeseries_collection::{TimeseriesCollection, TimeseriesData, Timeser
 
 use super::builder::{component_type, InitialValue, ModelBuilder, RegionValues};
 use super::initialise::{run_hooks, set_first};
-use super::parameters::ParameterSpace;
+use super::parameters::{ParameterSpace, Patcher};
 use super::plan::StepPlan;
 use super::record::{Load, Record};
 use super::runtime::Model;
@@ -353,6 +353,15 @@ impl Template {
     }
 
     /// Fail unless this template prepared `scenario`.
+    pub(crate) fn check_patcher(&self, patcher: &Patcher) -> RSCMResult<()> {
+        if patcher.template() != self.id {
+            return Err(RSCMError::Error(
+                "The patcher was made by another template".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_scenario(&self, scenario: &Scenario) -> RSCMResult<()> {
         if scenario.template != self.id {
             return Err(RSCMError::Error(
@@ -430,7 +439,16 @@ impl Template {
         space: &ParameterSpace,
         values: &[(&str, FloatValue)],
     ) -> RSCMResult<Patch> {
-        super::parameters::patch(&self.builder, &self.collection, space, values)
+        let names: Vec<&str> = values.iter().map(|(name, _)| *name).collect();
+        let numbers: Vec<FloatValue> = values.iter().map(|(_, value)| *value).collect();
+        self.patcher(space, &names)?.into_patch(&numbers)
+    }
+
+    /// A patcher for many patches of the parameters `names`, each taking their values in that order.
+    ///
+    /// Fails as [`Self::patch`] does for anything but a value.
+    pub fn patcher(&self, space: &ParameterSpace, names: &[&str]) -> RSCMResult<Patcher> {
+        Patcher::new(self.id, &self.builder, &self.collection, space, names)
     }
 
     /// Make a model at its first step from `scenario`, with `patch` applied.

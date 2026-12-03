@@ -78,10 +78,32 @@ pub trait ModelRunner {
     /// Individual model failures are returned as `Err` items in the result vector.
     /// The method itself only fails if there's a fundamental problem (e.g., thread pool error).
     fn run_batch(&self, parameter_sets: &[Vec<f64>]) -> Vec<Result<ModelOutput>> {
+        let mut interrupted = false;
         parameter_sets
             .iter()
-            .map(|parameters| self.run(parameters))
+            .map(|parameters| {
+                if interrupted {
+                    return Err(Error::Interrupted(
+                        "an earlier run was interrupted".to_string(),
+                    ));
+                }
+                let result = self.run(parameters);
+                interrupted = matches!(result, Err(Error::Interrupted(_)));
+                result
+            })
             .collect()
+    }
+
+    /// [`Self::run_batch`], where outputs are only needed up to `end`, or for every time if `None`.
+    ///
+    /// A runner may stop each run once it reaches `end`. The default runs to the end.
+    fn run_batch_until(
+        &self,
+        parameter_sets: &[Vec<f64>],
+        end: Option<f64>,
+    ) -> Vec<Result<ModelOutput>> {
+        let _ = end;
+        self.run_batch(parameter_sets)
     }
 }
 
@@ -137,6 +159,36 @@ fn is_permutation(order: &[usize]) -> bool {
 mod tests {
     use super::*;
     use crate::likelihood::VariableOutput;
+
+    #[test]
+    fn a_default_batch_runs_nothing_after_an_interrupt() {
+        struct Interrupting(std::sync::Mutex<usize>, Vec<String>);
+
+        impl ModelRunner for Interrupting {
+            fn parameter_names(&self) -> &[String] {
+                &self.1
+            }
+
+            fn run(&self, parameters: &[f64]) -> Result<ModelOutput> {
+                *self.0.lock().unwrap() += 1;
+                match parameters[0] {
+                    1.0 => Err(Error::ModelError("boom".to_string())),
+                    2.0 => Err(Error::Interrupted("stop".to_string())),
+                    _ => Ok(ModelOutput::new()),
+                }
+            }
+        }
+
+        let runner = Interrupting(Default::default(), vec!["x".to_string()]);
+        let results = runner.run_batch(&[vec![0.0], vec![1.0], vec![2.0], vec![0.0], vec![0.0]]);
+        assert_eq!(*runner.0.lock().unwrap(), 3);
+        assert_eq!(results.len(), 5);
+        assert!(results[0].is_ok());
+        assert!(matches!(results[1], Err(Error::ModelError(_))));
+        assert!(results[2..]
+            .iter()
+            .all(|r| matches!(r, Err(Error::Interrupted(_)))));
+    }
 
     /// Simple test implementation that squares parameters
     struct TestRunner {

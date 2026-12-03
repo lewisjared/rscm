@@ -1228,6 +1228,31 @@ class Patch:
     def is_empty(self) -> bool: ...
 
 @final
+class PatchTable:
+    """
+    Members of an ensemble as rows of parameter values, patched only as each runs.
+
+    `run_ensemble` makes each member's patch on its worker and drops it after the run,
+    so an ensemble never holds every member's components at once.
+    Indexing makes one member's patch.
+    """
+
+    @property
+    def names(self) -> list[str]:
+        """The parameter names, one per column of values."""
+    def __len__(self) -> int: ...
+    def __getitem__(self, index: int) -> Patch: ...
+    def __iter__(self) -> PatchTableIterator: ...
+    def __repr__(self) -> str: ...
+
+@final
+class PatchTableIterator:
+    """Each member's patch of a `PatchTable`, made as it is reached."""
+
+    def __iter__(self) -> PatchTableIterator: ...
+    def __next__(self) -> Patch: ...
+
+@final
 class ParameterKind(Enum):
     """
     What changing a parameter changes, which decides whether a patch can apply it.
@@ -1369,6 +1394,23 @@ class ParameterSpace:
             If a column is not 1-D, the columns differ in length,
             or a row fails as `patch` does, naming the row.
         """
+    def patch_table(
+        self,
+        template: Template,
+        table: Mapping[str, ArrayLike] | pd.DataFrame,
+    ) -> PatchTable:
+        """
+        Take a table of parameter values as members patched only as each runs.
+
+        Every row is checked as `patches` checks it,
+        building each patch and dropping it,
+        so `run_ensemble` holds one patch per worker rather than one per member.
+
+        Raises
+        ------
+        ValueError
+            As `patches` does.
+        """
 
 @final
 class EnsembleOutput:
@@ -1484,7 +1526,7 @@ def run_models(
 def run_ensemble(
     template: Template,
     scenarios: Sequence[Scenario],
-    patches: Sequence[Patch],
+    patches: Sequence[Patch] | PatchTable,
     outputs: Sequence[str],
     *,
     n_threads: int | None = None,
@@ -1506,7 +1548,8 @@ def run_ensemble(
     scenarios
         Scenarios the template prepared, the first axis of the values.
     patches
-        Patches to apply in each scenario, the second axis of the values.
+        Patches to apply in each scenario, the second axis of the values,
+        or a `PatchTable` whose members are patched as each runs.
     outputs
         Names of the variables to keep, the third axis of the values.
     n_threads

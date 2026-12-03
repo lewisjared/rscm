@@ -1,5 +1,6 @@
 //! Likelihood functions for comparing model output to observations.
 
+use crate::model_runner::{ModelRunner, ParameterOrder};
 use crate::parameter_set::ParameterSet;
 use crate::target::{Observation, Target, VariableTarget};
 use crate::{Error, Result};
@@ -116,6 +117,13 @@ pub trait LikelihoodFn {
     /// - Required times are missing from the model output
     /// - Model output contains NaN or infinite values (indicates model failure)
     fn log_likelihood(&self, output: &ModelOutput, target: &Target) -> Result<f64>;
+
+    /// The last time of model output [`Self::log_likelihood`] reads for `target`,
+    /// or `None` if it may read any time, so runners can stop there.
+    fn last_time(&self, target: &Target) -> Option<f64> {
+        let _ = target;
+        None
+    }
 }
 
 /// Gaussian likelihood function with independent errors.
@@ -235,6 +243,11 @@ impl Default for GaussianLikelihood {
 }
 
 impl LikelihoodFn for GaussianLikelihood {
+    fn last_time(&self, target: &Target) -> Option<f64> {
+        // A model time up to a millionth later can share the last observation's time key.
+        target.time_range().map(|(_, end)| end + 1e-6)
+    }
+
     fn log_likelihood(&self, output: &ModelOutput, target: &Target) -> Result<f64> {
         let mut total_log_l = 0.0;
 
@@ -269,6 +282,47 @@ pub(crate) fn log_posterior<L: LikelihoodFn>(
     Ok((log_prior + log_likelihood, log_likelihood))
 }
 
+/// [`log_posterior`] and the log likelihood of each of `parameter_sets`, in order.
+///
+/// The runner gets the points inside the prior support as one batch,
+/// run up to the likelihood's last time.
+pub(crate) fn log_posterior_batch<R: ModelRunner, L: LikelihoodFn>(
+    parameters: &ParameterSet,
+    order: &ParameterOrder,
+    runner: &R,
+    likelihood: &L,
+    target: &Target,
+    parameter_sets: &[Vec<f64>],
+) -> Vec<Result<(f64, f64)>> {
+    let in_support: Vec<bool> = parameter_sets
+        .iter()
+        .map(|p| parameters.log_prior(p).is_ok_and(|lp| lp.is_finite()))
+        .collect();
+    let runner_sets: Vec<Vec<f64>> = parameter_sets
+        .iter()
+        .zip(&in_support)
+        .filter(|(_, &run)| run)
+        .map(|(p, _)| order.apply(p).into_owned())
+        .collect();
+    let mut outputs = runner
+        .run_batch_until(&runner_sets, likelihood.last_time(target))
+        .into_iter();
+    parameter_sets
+        .iter()
+        .zip(&in_support)
+        .map(|(values, &run)| {
+            let output = if run { outputs.next() } else { None };
+            log_posterior(
+                parameters,
+                values,
+                || output.expect("the model ran for every point in the prior support"),
+                likelihood,
+                target,
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,6 +336,31 @@ mod tests {
         assert_eq!(output.get(2020.0), Some(1.2));
         assert_eq!(output.get(2021.0), Some(1.3));
         assert_eq!(output.get(2022.0), None);
+    }
+
+    #[test]
+    fn gaussian_likelihood_reads_up_to_the_last_observation() {
+        let likelihood = GaussianLikelihood::new();
+        let mut target = Target::new();
+        assert_eq!(likelihood.last_time(&target), None);
+        target.add_variable("T").add(2020.0, 1.0, 0.1).unwrap();
+        target.add_variable("OHC").add(2015.0, 1.0, 0.1).unwrap();
+        let end = likelihood.last_time(&target).unwrap();
+        assert!((2020.0..2020.00001).contains(&end), "{end}");
+    }
+
+    #[test]
+    fn gaussian_likelihood_reads_every_model_time_matching_the_last_observation() {
+        let likelihood = GaussianLikelihood::new();
+        let mut target = Target::new();
+        target
+            .add_variable("T")
+            .add(2019.9999999, 1.0, 0.1)
+            .unwrap();
+        let mut output = VariableOutput::new("T");
+        output.add(2020.0, 1.0);
+        assert_eq!(output.get(2019.9999999), Some(1.0));
+        assert!(likelihood.last_time(&target).unwrap() >= 2020.0);
     }
 
     #[test]

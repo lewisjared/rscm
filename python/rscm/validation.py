@@ -16,6 +16,7 @@ except InputValidationError as error:
 ```
 """
 
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum, IntEnum
@@ -115,6 +116,8 @@ class Validator:
 
     def finite(self, location: str, values: ArrayLike) -> bool:
         """Check that every value is finite, naming the first bad index."""
+        if isinstance(values, float | int) and math.isfinite(values):
+            return True
         array = np.asarray(values, dtype=np.float64)
         bad = ~np.isfinite(array)
         if not bad.any():
