@@ -750,6 +750,7 @@ impl ClimateUDEB {
         let mut adjusted_ecs = self.parameters.ecs;
         let mut lam = self.initial_sensitivity();
         let mut forcing_end = None;
+        let mut column = vec![0.0; 5 * self.parameters.n_layers];
         for step_idx in first_step..=self.parameters.steps_per_year {
             let frac = (t_current + step_idx as FloatValue / steps) - t_current;
             let extra = match &self.subannual_forcing {
@@ -807,6 +808,7 @@ impl ClimateUDEB {
             let sst_nh = self.step_hemisphere(
                 state,
                 0,
+                &mut column,
                 forcing.get(FourBoxRegion::NorthernOcean),
                 forcing.get(FourBoxRegion::NorthernLand),
                 dt_sub,
@@ -819,6 +821,7 @@ impl ClimateUDEB {
             let sst_sh = self.step_hemisphere(
                 state,
                 1,
+                &mut column,
                 forcing.get(FourBoxRegion::SouthernOcean),
                 forcing.get(FourBoxRegion::SouthernLand),
                 dt_sub,
@@ -1302,6 +1305,7 @@ mod tests {
         let new_temp = component.step_hemisphere(
             &mut state,
             0,
+            &mut vec![0.0; 5 * component.parameters.n_layers],
             forcing,
             forcing,
             dt,
@@ -1424,6 +1428,7 @@ mod tests {
         let sst = component.step_hemisphere(
             &mut state,
             0,
+            &mut vec![0.0; 5 * component.parameters.n_layers],
             FloatValue::NAN,
             FloatValue::NAN,
             1.0 / 12.0,
@@ -1592,6 +1597,7 @@ mod tests {
                 udeb.step_hemisphere(
                     &mut state,
                     0,
+                    &mut vec![0.0; 5 * udeb.parameters.n_layers],
                     3.71,
                     3.71,
                     1.0 / 12.0,

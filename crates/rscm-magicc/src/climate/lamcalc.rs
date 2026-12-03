@@ -232,8 +232,8 @@ pub fn lamcalc(params: &LAMCALCParameters) -> Option<LAMCALCResult> {
     let qfrac = compute_qfrac(&params.co2_regional_pattern, &area);
 
     // Storage for iteration history
-    let mut lamo = vec![0.0; MAX_ITERATIONS + 2];
-    let mut diff = vec![0.0; MAX_ITERATIONS + 2];
+    let mut lamo = [0.0; MAX_ITERATIONS + 2];
+    let mut diff = [0.0; MAX_ITERATIONS + 2];
     if params.include_unset_lamcalc_error {
         // MAGICC7 reads a positive subnormal left on the stack
         diff[1] = FloatValue::MIN_POSITIVE;

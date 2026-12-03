@@ -56,6 +56,16 @@ use rscm_core::timeseries::{FloatValue, Time};
 use rscm_core::ComponentIO;
 use serde::{Deserialize, Serialize};
 
+/// Substeps of convolution to tabulate ahead of the current one.
+const CONVOLUTION_AHEAD: usize = 120;
+
+/// Add `flux` times the IRF at each lag to the convolution of each substep.
+fn fold(convolutions: &mut [FloatValue], irf: &[FloatValue], flux: FloatValue) {
+    for (sum, k) in convolutions.iter_mut().zip(irf) {
+        *sum += flux * k;
+    }
+}
+
 /// Internal state for OceanCarbon component.
 ///
 /// Holds the flux history and the last monthly substep of the previous year,
@@ -76,6 +86,15 @@ pub struct OceanCarbonState {
     /// IRF at each lag in substeps, filled as the history grows.
     #[serde(skip)]
     pub irf: Vec<FloatValue>,
+
+    /// The IRF convolution of each substep so far and a few ahead, by history length,
+    /// over the first `folded` fluxes of the history.
+    #[serde(skip)]
+    pub convolutions: Vec<FloatValue>,
+
+    /// How many fluxes of the history `convolutions` holds.
+    #[serde(skip)]
+    pub folded: usize,
 
     /// Atmospheric CO2 one substep before the start of the year (ppm).
     pub co2_previous: Option<FloatValue>,
@@ -161,14 +180,52 @@ impl OceanCarbon {
     /// Returns the change in DIC (micromol/kg).
     fn calculate_delta_dic(&self, state: &mut OceanCarbonState) -> FloatValue {
         let n = state.flux_history.len();
+        let integral = if self.parameters.maximum_history_months.is_some() {
+            self.direct_convolution(state, n)
+        } else {
+            self.convolution(state, n)
+        };
+        self.parameters.delta_dic(integral)
+    }
+
+    /// The IRF convolution over the `n` fluxes of the history, summed at once.
+    fn direct_convolution(&self, state: &mut OceanCarbonState, n: usize) -> FloatValue {
         self.extend_irf(state, n);
-        let integral: FloatValue = state
+        state
             .flux_history
             .iter()
             .zip(state.irf[..n].iter().rev())
             .map(|(flux, irf)| flux * irf)
-            .sum();
-        self.parameters.delta_dic(integral)
+            .sum()
+    }
+
+    /// The IRF convolution over the first `n` fluxes of a history that is never trimmed.
+    ///
+    /// Each flux is added to the convolution of every later substep as it arrives,
+    /// so each sum takes its terms in the same order as summing the history at once,
+    /// but the work vectorises across substeps instead of waiting on one long sum.
+    fn convolution(&self, state: &mut OceanCarbonState, n: usize) -> FloatValue {
+        if state.convolutions.len() <= n {
+            let ahead = n + CONVOLUTION_AHEAD;
+            self.extend_irf(state, ahead);
+            let start = state.convolutions.len();
+            let empty: FloatValue = std::iter::empty::<FloatValue>().sum();
+            state.convolutions.resize(ahead, empty);
+            let flux = state.flux_history.make_contiguous();
+            for (i, &f) in flux[..state.folded].iter().enumerate() {
+                fold(
+                    &mut state.convolutions[start..],
+                    &state.irf[start - 1 - i..],
+                    f,
+                );
+            }
+        }
+        for i in state.folded..n {
+            let f = state.flux_history[i];
+            fold(&mut state.convolutions[n..], &state.irf[n - 1 - i..], f);
+        }
+        state.folded = n;
+        state.convolutions[n]
     }
 
     /// Tabulate the IRF up to `len` lags at MAGICC7's substep times, `year + i / steps`.
@@ -445,6 +502,36 @@ mod tests {
 
     fn default_component() -> OceanCarbon {
         OceanCarbon::from_parameters(OceanCarbonParameters::default())
+    }
+
+    #[test]
+    fn folded_convolution_matches_summing_the_history_bitwise() {
+        let component = default_component();
+        let mut state = OceanCarbonState::default();
+        let mut resumed: Option<OceanCarbonState> = None;
+        for i in 0..700 {
+            let flux = (i as FloatValue * 0.37).sin() + 0.01 * i as FloatValue;
+            state.flux_history.push_back(flux);
+            let n = state.flux_history.len();
+            let folded = component.convolution(&mut state, n);
+            let mut direct = state.clone();
+            assert_eq!(
+                folded.to_bits(),
+                component.direct_convolution(&mut direct, n).to_bits(),
+                "substep {i}"
+            );
+            // A state read back from JSON has no convolutions, so it folds its history again.
+            if let Some(resumed) = resumed.as_mut() {
+                resumed.flux_history.push_back(flux);
+                assert_eq!(
+                    component.convolution(resumed, n).to_bits(),
+                    folded.to_bits()
+                );
+            } else if i == 250 {
+                let json = serde_json::to_string(&state).unwrap();
+                resumed = Some(serde_json::from_str(&json).unwrap());
+            }
+        }
     }
 
     #[test]
