@@ -20,6 +20,7 @@ and returns the model to inspect.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -38,6 +39,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     from rscm.core import (
+        EnsembleOutput,
         Model,
         ParameterSpace,
         PatchTable,
@@ -228,7 +230,7 @@ def run_ensemble(  # noqa: PLR0913
     names = list(scenarios)
     # None runs on the shared default pool rather than starting threads for this call.
     pool = None if n_threads is None else ThreadPool(n_threads)
-    runs = []
+    prepared = []
     for key, rows in groups.items():
         compiled = compile_scenarios(
             adapter, {**structure, **dict(zip(chooses, key))}, scenarios, time_axis
@@ -238,6 +240,12 @@ def run_ensemble(  # noqa: PLR0913
             patches = member_patches(adapter, compiled.spec, compiled.template, table)
         else:
             patches = [Patch() for _ in rows]
+        prepared.append((rows, compiled, patches))
+
+    def run(
+        group: tuple[list[int], Compiled, Sequence[Patch] | PatchTable],
+    ) -> tuple[list[int], EnsembleOutput]:
+        rows, compiled, patches = group
         out = _run_ensemble(
             compiled.template,
             [compiled.scenarios[name] for name in names],
@@ -245,7 +253,11 @@ def run_ensemble(  # noqa: PLR0913
             list(outputs),
             pool=pool,
         )
-        runs.append((rows, out))
+        return rows, out
+
+    # Every group's runs share the pool, so one group's tail does not leave it idle.
+    with ThreadPoolExecutor(len(prepared)) as executor:
+        runs = list(executor.map(run, prepared))
 
     _, first = runs[0]
     values = np.full((len(names), n, *first.values.shape[2:]), np.nan)

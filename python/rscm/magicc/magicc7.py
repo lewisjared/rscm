@@ -27,6 +27,7 @@ Some set nothing in an AR6 member, so they have no targets and `patches` drops t
 from __future__ import annotations
 
 from collections import ChainMap, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, fields
 from typing import TYPE_CHECKING, Any
 
@@ -407,8 +408,21 @@ def patches(
     names = {key: _names(space, key) for key in columns if key not in _TEXT_KEYS}
     if not n:
         return []
-    _check_members(translation, columns, n)
-    _check_structure(space, translation, columns)
+    # The table builds on the thread pool, without the GIL, while the checks run.
+    with ThreadPoolExecutor(1) as executor:
+        built = executor.submit(_patch_table, space, template, columns, names, n)
+        _check_members(translation, columns, n)
+        _check_structure(space, translation, columns)
+        return built.result()
+
+
+def _patch_table(
+    space: ParameterSpace,
+    template: Template,
+    columns: Mapping[str, list[Any]],
+    names: Mapping[str, list[str]],
+    n: int,
+) -> list[Patch] | PatchTable:
     values: dict[str, NDArray[np.float64]] = {}
     for key, split in names.items():
         values |= _split(key, columns[key], split)

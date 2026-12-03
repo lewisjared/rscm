@@ -1316,6 +1316,10 @@ def _is_year(key: str) -> bool:
     return "year" in key or "yr" in key
 
 
+def _is_real(value: Any) -> bool:
+    return isinstance(value, float | int) or isinstance(value, numbers.Real)
+
+
 def _check_types(
     v: Validator, given: Mapping[str, Any], defaults: Mapping[str, Any]
 ) -> set[str]:
@@ -1330,13 +1334,12 @@ def _check_types(
         if isinstance(default, list):
             expected = "a list of strings" if names else "a list of numbers"
             ok = isinstance(value, list | tuple | np.ndarray) and all(
-                isinstance(x, str) if names else isinstance(x, numbers.Real)
-                for x in value
+                isinstance(x, str) if names else _is_real(x) for x in value
             )
         elif isinstance(default, str):
             expected, ok = "a string", isinstance(value, str)
         else:
-            expected, ok = "a number", isinstance(value, numbers.Real)
+            expected, ok = "a number", _is_real(value)
         if not ok:
             v.add(IssueKind.TYPE, key, f"{value!r} is not {expected}")
             bad.add(key)
@@ -1468,6 +1471,9 @@ BOX_AREAS = np.array([0.58, 0.42, 0.79, 0.21]) / 2.0
 """Area fraction of each box, as `ForcingAggregation` weights the patterns."""
 
 
+_ZERO_MEAN = 1e-15
+
+
 def _upper(value: Any) -> str:
     return str(value).strip().upper()
 
@@ -1566,7 +1572,7 @@ def _check_ranges(v: Validator, p: Mapping[str, Any]) -> None:
             else (weighted,)
         )
         v.check(
-            not any(np.isclose(h.sum(), 0.0, rtol=0.0, atol=1e-15) for h in halves),
+            not any(abs(h.sum()) <= _ZERO_MEAN for h in halves),
             IssueKind.OUT_OF_RANGE,
             key,
             f"{pattern.tolist()} has a zero area-weighted mean"
