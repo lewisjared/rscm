@@ -221,6 +221,38 @@ impl TimeseriesData {
         }
     }
 
+    /// The first time step whose values differ from `other`'s, bit for bit, or None if none does.
+    ///
+    /// Data on another grid, of another length or interpolated otherwise differs from the first step.
+    pub(crate) fn first_difference(&self, other: &TimeseriesData) -> Option<usize> {
+        let (a, b, same_strategy) = match (self, other) {
+            (TimeseriesData::Scalar(a), TimeseriesData::Scalar(b)) => (
+                a.values(),
+                b.values(),
+                a.interpolation_strategy() == b.interpolation_strategy(),
+            ),
+            (TimeseriesData::FourBox(a), TimeseriesData::FourBox(b)) => (
+                a.values(),
+                b.values(),
+                a.interpolation_strategy() == b.interpolation_strategy(),
+            ),
+            (TimeseriesData::Hemispheric(a), TimeseriesData::Hemispheric(b)) => (
+                a.values(),
+                b.values(),
+                a.interpolation_strategy() == b.interpolation_strategy(),
+            ),
+            _ => return Some(0),
+        };
+        if !same_strategy || a.shape() != b.shape() {
+            return Some(0);
+        }
+        a.outer_iter().zip(b.outer_iter()).position(|(x, y)| {
+            x.iter()
+                .zip(y.iter())
+                .any(|(p, q)| p.to_bits() != q.to_bits())
+        })
+    }
+
     /// Copy the time steps before `end` from `other`, which must have the same grid and length.
     pub(crate) fn copy_steps_from(&mut self, other: &TimeseriesData, end: usize) {
         match (self, other) {
@@ -576,11 +608,30 @@ impl IntoIterator for TimeseriesCollection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interpolate::strategies::{InterpolationStrategy, LinearSplineStrategy};
-    use crate::timeseries::TimeAxis;
+    use crate::interpolate::strategies::{
+        InterpolationStrategy, LinearSplineStrategy, PreviousStrategy,
+    };
+    use crate::spatial::ScalarRegion;
+    use crate::timeseries::{FloatValue, TimeAxis};
     use numpy::array;
     use numpy::ndarray::{Array, Array2};
     use std::sync::Arc;
+
+    #[test]
+    fn data_interpolated_otherwise_differs_from_the_first_step() {
+        let times = Array::range(2020.0, 2023.0, 1.0);
+        let linear = Timeseries::from_values(array![1.0, 2.0, 3.0], times);
+        let mut previous = linear.clone();
+        previous
+            .with_interpolation_strategy(InterpolationStrategy::from(PreviousStrategy::new(true)));
+        let mut later = linear.clone();
+        later.set(2, ScalarRegion::Global, 4.0);
+        let data = |ts: &Timeseries<FloatValue>| TimeseriesData::Scalar(ts.clone());
+
+        assert_eq!(data(&linear).first_difference(&data(&linear)), None);
+        assert_eq!(data(&linear).first_difference(&data(&later)), Some(2));
+        assert_eq!(data(&linear).first_difference(&data(&previous)), Some(0));
+    }
 
     #[test]
     fn adding_scalar() {

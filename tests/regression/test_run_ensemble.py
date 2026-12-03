@@ -40,15 +40,18 @@ def structure() -> dict:
     return {**kwargs, "natural_emissions": natural}
 
 
-def run_ensemble(table: dict) -> rscm.EnsembleResult:
+def run_ensemble(
+    table: dict, scenarios: dict | None = None, *, share_history: bool = False
+) -> rscm.EnsembleResult:
     run = full_run.load_default()
     return rscm.run_ensemble(
         magicc7,
         structure(),
-        {"ssp245": full_run.magicc7_emissions(run)},
+        scenarios or {"ssp245": full_run.magicc7_emissions(run)},
         table,
         OUTPUTS,
         run.time_axis,
+        share_history=share_history,
     )
 
 
@@ -69,6 +72,30 @@ def test_ar6_members_match_their_own_spec():
     assert result.errors == []
     for row, member in enumerate(full_run.AR6_MEMBERS):
         assert_matches_own_spec(result, row, member)
+
+
+def test_sharing_history_matches_running_each_scenario_bitwise():
+    run = full_run.load_default()
+    emissions = full_run.magicc7_emissions(run)
+    diverged = run.time_axis.values() >= 2020
+    scenarios = {"ssp245": emissions}
+    for name, factor in [("halved", 0.5), ("doubled", 2.0)]:
+        changed = dict(emissions)
+        changed["CO2|Fossil"] = np.where(
+            diverged, emissions["CO2|Fossil"] * factor, emissions["CO2|Fossil"]
+        )
+        changed["CH4|Fossil"] = np.where(
+            diverged, emissions["CH4|Fossil"] * factor, emissions["CH4|Fossil"]
+        )
+        scenarios[name] = changed
+    table = full_run.ar6_table(full_run.AR6_MEMBERS[:6])
+
+    each = run_ensemble(table, scenarios)
+    shared = run_ensemble(table, scenarios, share_history=True)
+
+    assert each.errors == shared.errors == []
+    assert each.values.tobytes() == shared.values.tobytes()
+    assert not np.array_equal(shared.values[0], shared.values[1])
 
 
 @pytest.mark.slow

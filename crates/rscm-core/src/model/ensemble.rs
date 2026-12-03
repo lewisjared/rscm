@@ -14,6 +14,7 @@ use crate::timeseries_collection::TimeseriesData;
 
 use super::parallel::Pool;
 use super::parameters::Patcher;
+use super::runtime::Model;
 use super::template::{Patch, Scenario, Template};
 
 /// Why one member of an ensemble failed, by its scenario and patch index.
@@ -79,6 +80,21 @@ impl Members<'_> {
     }
 }
 
+/// How [`run_members`] runs an ensemble.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EnsembleOptions {
+    /// Stop each run once its values up to this time are computed. Values after it are NaN.
+    pub end: Option<Time>,
+    /// Run the steps every scenario's prescribed data agrees on once per member,
+    /// then continue each scenario from them.
+    ///
+    /// The results are the same, bit for bit, unless a component reads prescribed data
+    /// more than a step ahead or its initialise hook reads data past the shared steps.
+    /// Each state is copied as a checkpoint saves it, so it must keep non-finite floats as
+    /// [`crate::component::ComponentState`] describes.
+    pub share_history: bool,
+}
+
 /// Run every pair of `scenarios` and `patches` from `template` on `pool`.
 ///
 /// Fails before running anything for no outputs, an output the template does not store,
@@ -98,13 +114,12 @@ pub fn run_ensemble(
         Members::Patches(patches),
         outputs,
         pool,
-        None,
+        EnsembleOptions::default(),
     )
 }
 
-/// [`run_ensemble`] for `members`, stopping each run once its values up to `end` are computed.
+/// [`run_ensemble`] for `members`, as `options` sets.
 ///
-/// Values after `end` are NaN.
 /// A member whose patch cannot be made fails in every scenario.
 /// Also fails before running anything for a patcher another template made.
 pub fn run_members(
@@ -113,7 +128,7 @@ pub fn run_members(
     members: Members<'_>,
     outputs: &[String],
     pool: &Pool,
-    end: Option<Time>,
+    options: EnsembleOptions,
 ) -> RSCMResult<EnsembleOutput> {
     if let Members::Table { patcher, .. } = members {
         template.check_patcher(patcher)?;
@@ -146,34 +161,30 @@ pub fn run_members(
 
     let time = template.time_axis().values().to_owned();
     let n_time = time.len();
-    let kept = end.map_or(n_time, |end| time.iter().take_while(|&&t| t <= end).count());
+    let run = Run {
+        template,
+        scenarios,
+        members,
+        slots,
+        end: options.end,
+        kept: options
+            .end
+            .map_or(n_time, |end| time.iter().take_while(|&&t| t <= end).count()),
+    };
     let member_len = outputs.len() * n_time;
     let shape = (scenarios.len(), members.len(), outputs.len(), n_time);
     let mut values = vec![FloatValue::NAN; shape.0 * shape.1 * member_len];
-    let errors: Vec<MemberError> = pool.install(|| {
-        values
-            .par_chunks_mut(member_len)
-            .enumerate()
-            .filter_map(|(index, rows)| {
-                let (scenario, member) = (index / shape.1, index % shape.1);
-                let run = members.patch(member).and_then(|patch| {
-                    run_member(
-                        template,
-                        &scenarios[scenario],
-                        &patch,
-                        &slots,
-                        rows,
-                        end,
-                        kept,
-                    )
-                });
-                run.err().map(|error| MemberError {
-                    scenario,
-                    member,
-                    error,
-                })
-            })
-            .collect()
+    let shared = if options.share_history {
+        shared_steps(scenarios, n_time).min(run.kept)
+    } else {
+        0
+    };
+    let errors = pool.install(|| {
+        if shared > 0 {
+            run.sharing_history(shared, &mut values, member_len)
+        } else {
+            run.separately(&mut values, member_len)
+        }
     });
     let values = Array4::from_shape_vec(shape, values)
         .expect("the values hold one row per member, output and time");
@@ -186,35 +197,166 @@ pub fn run_members(
     })
 }
 
-/// Instantiate and run one member, writing each output's values into its row of `rows`.
-fn run_member(
-    template: &Template,
-    scenario: &Scenario,
-    patch: &Patch,
-    slots: &[usize],
-    rows: &mut [FloatValue],
+/// What every member of one ensemble run shares.
+struct Run<'a, 'm> {
+    template: &'a Template,
+    scenarios: &'a [Scenario],
+    members: Members<'m>,
+    /// The stored slot of each output.
+    slots: Vec<usize>,
     end: Option<Time>,
+    /// How many times are computed up to `end`.
     kept: usize,
-) -> RSCMResult<()> {
-    let mut model = template.instantiate(scenario, patch)?;
-    match end {
-        Some(end) => model.try_run_until(end)?,
-        None => model.try_run()?,
+}
+
+impl Run<'_, '_> {
+    /// Run each member of each scenario on its own from the first step, writing its rows of `values`.
+    fn separately(&self, values: &mut [FloatValue], member_len: usize) -> Vec<MemberError> {
+        let n_members = self.members.len();
+        values
+            .par_chunks_mut(member_len)
+            .enumerate()
+            .filter_map(|(index, rows)| {
+                let (scenario, member) = (index / n_members, index % n_members);
+                let run = self.members.patch(member).and_then(|patch| {
+                    let model = self
+                        .template
+                        .instantiate(&self.scenarios[scenario], &patch)?;
+                    self.finish(model, rows)
+                });
+                run.err().map(|error| MemberError {
+                    scenario,
+                    member,
+                    error,
+                })
+            })
+            .collect()
     }
-    let items = model.timeseries().items();
-    let n_time = rows.len() / slots.len();
-    for (&slot, row) in slots.iter().zip(rows.chunks_mut(n_time)) {
-        // The values start as NaN, so the times after `kept` need no write.
-        let row = &mut row[..kept];
-        match &items[slot].data {
-            TimeseriesData::Scalar(ts) => copy_into(row, ts.values().column(0)),
-            TimeseriesData::FourBox(ts) => copy_into(row, ts.aggregate_global().values().column(0)),
-            TimeseriesData::Hemispheric(ts) => {
-                copy_into(row, ts.aggregate_global().values().column(0))
+
+    /// Run each member's first `shared` steps once, then continue every scenario from them,
+    /// writing each scenario's rows of `values`.
+    fn sharing_history(
+        &self,
+        shared: usize,
+        values: &mut [FloatValue],
+        member_len: usize,
+    ) -> Vec<MemberError> {
+        let n_members = self.members.len();
+        // Each member's rows, one per scenario, from the (scenario, member) layout of `values`.
+        let mut rows: Vec<Vec<&mut [FloatValue]>> = (0..n_members).map(|_| Vec::new()).collect();
+        for (index, row) in values.chunks_mut(member_len).enumerate() {
+            rows[index % n_members].push(row);
+        }
+        let mut errors: Vec<MemberError> = rows
+            .into_par_iter()
+            .enumerate()
+            .flat_map_iter(|(member, rows)| {
+                self.member_scenarios(member, shared, rows).into_iter().map(
+                    move |(scenario, error)| MemberError {
+                        scenario,
+                        member,
+                        error,
+                    },
+                )
+            })
+            .collect();
+        errors.sort_by_key(|e| (e.scenario, e.member));
+        errors
+    }
+
+    /// Run one member's shared steps in the first scenario, then every scenario from there,
+    /// writing each scenario's `rows` and returning each scenario that failed.
+    fn member_scenarios(
+        &self,
+        member: usize,
+        shared: usize,
+        rows: Vec<&mut [FloatValue]>,
+    ) -> Vec<(usize, RSCMError)> {
+        let prefix = self.members.patch(member).and_then(|patch| {
+            let mut model = self.template.instantiate(&self.scenarios[0], &patch)?;
+            for _ in 0..shared {
+                model.try_step()?;
+            }
+            let states = model.saved_states()?;
+            Ok((patch, model, states))
+        });
+        let (patch, prefix, states) = match prefix {
+            Ok(prefix) => prefix,
+            Err(error) => {
+                let message = error.to_string();
+                let mut failed = vec![(0, error)];
+                failed.extend(
+                    (1..self.scenarios.len()).map(|s| (s, RSCMError::Error(message.clone()))),
+                );
+                return failed;
+            }
+        };
+        let mut rows = rows.into_iter();
+        let first_rows = rows.next().expect("a row per scenario");
+        let others: Vec<(usize, &mut [FloatValue])> =
+            rows.enumerate().map(|(i, r)| (i + 1, r)).collect();
+        let mut failed: Vec<(usize, RSCMError)> = others
+            .into_par_iter()
+            .filter_map(|(index, rows)| {
+                self.template
+                    .instantiate(&self.scenarios[index], &patch)
+                    .and_then(|model| model.continue_from(&prefix, &states))
+                    .and_then(|model| self.finish(model, rows))
+                    .err()
+                    .map(|error| (index, error))
+            })
+            .collect();
+        // The first scenario continues the prefix itself, once the others have copied it.
+        if let Err(error) = self.finish(prefix, first_rows) {
+            failed.push((0, error));
+        }
+        failed
+    }
+
+    /// Run `model` to the end and write each output's values into its row of `rows`.
+    fn finish(&self, mut model: Model, rows: &mut [FloatValue]) -> RSCMResult<()> {
+        match self.end {
+            Some(end) => model.try_run_until(end)?,
+            None => model.try_run()?,
+        }
+        let items = model.timeseries().items();
+        let n_time = rows.len() / self.slots.len();
+        for (&slot, row) in self.slots.iter().zip(rows.chunks_mut(n_time)) {
+            // The values start as NaN, so the times after `kept` need no write.
+            let row = &mut row[..self.kept];
+            match &items[slot].data {
+                TimeseriesData::Scalar(ts) => copy_into(row, ts.values().column(0)),
+                TimeseriesData::FourBox(ts) => {
+                    copy_into(row, ts.aggregate_global().values().column(0))
+                }
+                TimeseriesData::Hemispheric(ts) => {
+                    copy_into(row, ts.aggregate_global().values().column(0))
+                }
             }
         }
+        Ok(())
     }
-    Ok(())
+}
+
+/// Steps before a differing value whose results may still depend on it:
+/// the step reading it as its end and a component reading one step further ahead.
+const READ_AHEAD: usize = 2;
+
+/// How many steps every scenario solves alike: those [`READ_AHEAD`] before the first value
+/// of prescribed data the scenarios differ in.
+fn shared_steps(scenarios: &[Scenario], n_time: usize) -> usize {
+    let Some((first, rest)) = scenarios.split_first() else {
+        return 0;
+    };
+    if rest.is_empty() {
+        return 0;
+    }
+    let differs = rest
+        .iter()
+        .filter_map(|scenario| first.first_difference(scenario))
+        .min()
+        .unwrap_or(n_time);
+    differs.saturating_sub(READ_AHEAD)
 }
 
 fn copy_into(row: &mut [FloatValue], values: ArrayView1<'_, FloatValue>) {

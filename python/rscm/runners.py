@@ -178,6 +178,7 @@ def run_ensemble(  # noqa: PLR0913
     time_axis: TimeAxis,
     *,
     n_threads: int | None = None,
+    share_history: bool = False,
 ) -> EnsembleResult:
     """Run every member of a table in every scenario, on one thread pool.
 
@@ -206,6 +207,9 @@ def run_ensemble(  # noqa: PLR0913
         The time axis every model runs on.
     n_threads
         Number of threads, or None for one per core.
+    share_history
+        Run the steps every scenario's data agrees on once per member,
+        as [rscm.core.run_ensemble][] does.
 
     Raises
     ------
@@ -268,6 +272,7 @@ def run_ensemble(  # noqa: PLR0913
             patches,
             kept,
             pool=pool,
+            share_history=share_history,
         )
         return rows, columns, out
 

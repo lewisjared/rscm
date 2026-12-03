@@ -231,6 +231,27 @@ impl Member {
 }
 
 impl Scenario {
+    /// The first time step at which this scenario's prescribed data differs from `other`'s,
+    /// or None if all of it agrees.
+    pub(super) fn first_difference(&self, other: &Scenario) -> Option<usize> {
+        if self.template != other.template || self.series.len() != other.series.len() {
+            return Some(0);
+        }
+        self.series
+            .iter()
+            .zip(&other.series)
+            .filter_map(|((slot, series), (other_slot, other_series))| {
+                if slot != other_slot {
+                    Some(0)
+                } else if Arc::ptr_eq(series, other_series) {
+                    None
+                } else {
+                    series.data.first_difference(&other_series.data)
+                }
+            })
+            .min()
+    }
+
     /// Warnings from preparing the data, such as data that had to be extrapolated.
     pub fn warnings(&self) -> &[String] {
         &self.warnings
@@ -780,7 +801,7 @@ impl Template {
 }
 
 /// A member's own instance of `component`, or `None` when members share it.
-fn member_instance(label: &str, component: &C) -> RSCMResult<Option<C>> {
+pub(super) fn member_instance(label: &str, component: &C) -> RSCMResult<Option<C>> {
     component.member_instance().map_err(|e| match e {
         RSCMError::Interrupt(_) => e,
         _ => RSCMError::Error(format!("Could not copy component {label}: {e}")),

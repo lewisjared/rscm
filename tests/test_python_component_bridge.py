@@ -25,6 +25,7 @@ from rscm.core import (
     VariableDefinition,
     VariableRole,
     VariableSchema,
+    run_ensemble,
     run_models,
 )
 
@@ -434,6 +435,28 @@ def test_members_have_their_own_patched_python_components():
     np.testing.assert_array_equal(
         second.timeseries()["Out"].values(), counter_reference()
     )
+
+
+def test_sharing_history_continues_python_components_as_they_are():
+    template, scenario = counter_template()
+    data = TimeseriesCollection()
+    # The last value differs, so the scenarios share their first steps.
+    values = np.array([1.0, 2.0, 3.0, 4.0, 9.0])
+    data.add_timeseries(
+        "Emissions|CO2",
+        Timeseries(values, AXIS, "GtC/yr", InterpolationStrategy.Previous),
+    )
+    scenarios = [scenario, template.prepare(data)]
+
+    def run(share_history):
+        output = run_ensemble(
+            template, scenarios, [Patch()], ["Out"], share_history=share_history
+        )
+        assert output.errors == []
+        assert np.isfinite(output.values).any(axis=-1).all()
+        return output.values
+
+    np.testing.assert_array_equal(run(True), run(False))
 
 
 def test_reset_reproduces_a_fresh_python_member():

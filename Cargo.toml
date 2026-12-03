@@ -43,3 +43,8 @@ pyo3 = { version = "0.27.2", features = ["abi3-py313"] }
 numpy = "0.27.1"
 rayon = "1.10"
 tracing = "0.1"
+
+[profile.release]
+# Components call across crates every step, so whole-program optimisation pays for the slower build.
+lto = "fat"
+codegen-units = 1

@@ -400,6 +400,8 @@ pub struct ComponentMetadata {
 ///
 /// Uses `#[typetag::serde]` for automatic type registry, enabling polymorphic
 /// serialisation of `Box<dyn ComponentState>` without manual type tagging.
+/// Checkpoints and shared ensemble history copy a state through JSON,
+/// so a float field that can be NaN or infinite needs `#[serde(with = "rscm_core::non_finite")]`.
 #[typetag::serde(tag = "state_type")]
 pub trait ComponentState: Debug + Send + Sync + Any {
     /// Downcast to concrete type for component use
@@ -534,9 +536,10 @@ pub trait Component: Debug + Send + Sync {
         Ok(())
     }
 
-    /// A copy for one member to run, or `None` when members may share this instance.
+    /// A copy for one member to run, as this instance is now, or `None` when members may share this instance.
     ///
     /// Override it for a component whose solve changes its own fields, such as a Python one.
+    /// Initialising and continuing shared history copy an instance mid-run, so the copy must keep those fields.
     fn member_instance(&self) -> RSCMResult<Option<Arc<dyn Component>>> {
         Ok(None)
     }

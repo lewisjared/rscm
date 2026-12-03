@@ -5,7 +5,9 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use crate::errors::RSCMError;
-use crate::model::{run_members, Members, Patch, PrescribedLayout, Scenario, Template};
+use crate::model::{
+    run_members, EnsembleOptions, Members, Patch, PrescribedLayout, Scenario, Template,
+};
 use crate::python::model::{to_component, warn_all, PyModel, PyRecord};
 use crate::python::parameter_space::PyPatchTable;
 use crate::python::pool::{resolve_pool, PyThreadPool};
@@ -246,10 +248,11 @@ pub enum EnsemblePatches<'py> {
 }
 
 /// Run every pair of scenarios and patches of a template in parallel, keeping the named outputs.
+#[allow(clippy::too_many_arguments)]
 #[pyfunction]
 #[pyo3(
     name = "run_ensemble",
-    signature = (template, scenarios, patches, outputs, *, n_threads = None, pool = None)
+    signature = (template, scenarios, patches, outputs, *, n_threads = None, pool = None, share_history = false)
 )]
 pub fn py_run_ensemble(
     py: Python<'_>,
@@ -259,6 +262,7 @@ pub fn py_run_ensemble(
     outputs: Vec<String>,
     n_threads: Option<usize>,
     pool: Option<PyRef<'_, PyThreadPool>>,
+    share_history: bool,
 ) -> PyResult<PyEnsembleOutput> {
     let pool = resolve_pool(n_threads, pool.as_deref())?;
     let scenarios: Vec<Scenario> = scenarios.iter().map(|s| s.0.clone()).collect();
@@ -270,7 +274,11 @@ pub fn py_run_ensemble(
     let members = table
         .as_ref()
         .map_or(Members::Patches(&patches), PyPatchTable::members);
-    let output = py.detach(|| run_members(template, &scenarios, members, &outputs, &pool, None));
+    let options = EnsembleOptions {
+        share_history,
+        ..Default::default()
+    };
+    let output = py.detach(|| run_members(template, &scenarios, members, &outputs, &pool, options));
     let output = output.map_err(|e| PyValueError::new_err(e.to_string()))?;
     let mut failed = output.errors;
     if let Some(i) = failed

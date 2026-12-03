@@ -2,6 +2,7 @@
 
 use super::builder::ModelBuilder;
 use super::runtime::Model;
+use super::template::member_instance;
 use super::types::C;
 use crate::component::{Component, ComponentState, TimeseriesType};
 use crate::errors::{RSCMError, RSCMResult};
@@ -108,19 +109,7 @@ pub(super) enum Load {
 impl Model {
     /// The record of the model at its current step, to resume or branch from later.
     pub fn checkpoint(&self) -> RSCMResult<Record> {
-        let states = self
-            .step_plan
-            .steps
-            .iter()
-            .map(|step| {
-                let label = &step.label;
-                let state =
-                    serde_json::to_value(&self.component_states[&step.node]).map_err(|e| {
-                        RSCMError::Error(format!("Could not serialise the state of {label}: {e}"))
-                    })?;
-                Ok((label.clone(), state))
-            })
-            .collect::<RSCMResult<_>>()?;
+        let states = self.saved_states()?;
         Ok(Record {
             format: RECORD_FORMAT,
             rscm: env!("CARGO_PKG_VERSION").to_string(),
@@ -189,7 +178,7 @@ impl Model {
         builder.with_prescribed_collection(branch.prescribed);
         for (label, component) in branch.parameters {
             builder.replace_component(&label, component.clone())?;
-            let state = saved_state(record, &label)?;
+            let state = saved_state(&record.states, &label)?;
             check_state(&label, component.as_ref(), state.as_ref(), "branch from")?;
         }
         let template = builder.compile()?;
@@ -207,7 +196,7 @@ impl Model {
             )));
         }
         self.load_values(record, load);
-        self.load_states(record)?;
+        self.load_states(&record.states)?;
         self.time_index = record.time_index;
         Ok(self)
     }
@@ -282,23 +271,67 @@ impl Model {
     }
 
     fn load_values(&mut self, record: &Record, load: Load) {
+        self.load_values_from(&record.values, record.time_index, load);
+    }
+
+    /// Load `values`, which hold every variable of this model, as they are at step `time_index`.
+    fn load_values_from(&mut self, values: &TimeseriesCollection, time_index: usize, load: Load) {
         for index in 0..self.collection.items().len() {
             let name = &self.collection.items()[index].name;
-            let saved = record
-                .values
-                .get_data(name)
-                .expect("checked by check_storage");
+            let saved = values.get_data(name).expect("checked by check_storage");
             let end = match (load, self.step_plan.timeseries_types.get(name)) {
                 (Load::All, _) => saved.len(),
-                (Load::History, Some(TimeseriesType::Average)) => record.time_index,
-                (Load::History, _) => record.time_index + 1,
+                (Load::History, Some(TimeseriesType::Average)) => time_index,
+                (Load::History, _) => time_index + 1,
             };
             self.collection.data_mut(index).copy_steps_from(saved, end);
         }
     }
 
-    fn load_states(&mut self, record: &Record) -> RSCMResult<()> {
-        if let Some(label) = record.states.keys().find(|label| {
+    /// Each component's internal state, keyed by label.
+    pub(super) fn saved_states(&self) -> RSCMResult<BTreeMap<String, serde_json::Value>> {
+        self.step_plan
+            .steps
+            .iter()
+            .map(|step| {
+                let label = &step.label;
+                let state =
+                    serde_json::to_value(&self.component_states[&step.node]).map_err(|e| {
+                        RSCMError::Error(format!("Could not serialise the state of {label}: {e}"))
+                    })?;
+                Ok((label.clone(), state))
+            })
+            .collect()
+    }
+
+    /// Continue `prefix`'s run, whose [`Self::saved_states`] are `states`, in this model,
+    /// which has just been instantiated from the same template with the same patch.
+    ///
+    /// Takes `prefix`'s values up to its step, as a branch does, so this model's later prescribed data drives it,
+    /// and a copy of each component `prefix` runs its own instance of, as that instance is now.
+    pub(super) fn continue_from(
+        mut self,
+        prefix: &Model,
+        states: &BTreeMap<String, serde_json::Value>,
+    ) -> RSCMResult<Model> {
+        self.load_values_from(&prefix.collection, prefix.time_index, Load::History);
+        for step in &prefix.step_plan.steps {
+            let current = &prefix.components[step.node];
+            if Arc::ptr_eq(&self.components[step.node], current) {
+                continue;
+            }
+            let label = &step.label;
+            let instance = member_instance(label, current)?.unwrap_or_else(|| current.clone());
+            Arc::make_mut(&mut self.builder).replace_component(label, instance.clone())?;
+            self.components[step.node] = instance;
+        }
+        self.load_states(states)?;
+        self.time_index = prefix.time_index;
+        Ok(self)
+    }
+
+    fn load_states(&mut self, states: &BTreeMap<String, serde_json::Value>) -> RSCMResult<()> {
+        if let Some(label) = states.keys().find(|label| {
             !self
                 .step_plan
                 .steps
@@ -311,7 +344,7 @@ impl Model {
         }
         for step in &self.step_plan.steps {
             let label = &step.label;
-            let state = saved_state(record, label)?;
+            let state = saved_state(states, label)?;
             check_state(
                 label,
                 self.components[step.node].as_ref(),
@@ -325,8 +358,11 @@ impl Model {
 }
 
 /// The saved internal state of the component labelled `label`.
-fn saved_state(record: &Record, label: &str) -> RSCMResult<Box<dyn ComponentState>> {
-    let Some(saved) = record.states.get(label) else {
+fn saved_state(
+    states: &BTreeMap<String, serde_json::Value>,
+    label: &str,
+) -> RSCMResult<Box<dyn ComponentState>> {
+    let Some(saved) = states.get(label) else {
         return Err(RSCMError::Error(format!(
             "Cannot restore the record: it has no state for '{label}'"
         )));

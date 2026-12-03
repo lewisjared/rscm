@@ -12,7 +12,7 @@ use std::cmp::min;
 /// to either side of time_target.
 ///
 /// The resulting curve is therefore only zero-order continuous.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct LinearSplineStrategy {
     extrapolate: bool,
 }

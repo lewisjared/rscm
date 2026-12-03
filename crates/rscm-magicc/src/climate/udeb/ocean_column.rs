@@ -21,25 +21,35 @@ impl ClimateUDEB {
     /// $$K_l = \max(K_{min}, K_0 + \frac{dK}{dT} \times (1 - l/(n-1)) \times (T_{top} - T_{bottom})) \times 3155.76$$
     ///
     /// Returns a Vec of length `n_layers - 1` (diffusivity at each layer boundary).
+    #[cfg(test)]
     pub(super) fn layer_diffusivities(
         &self,
         state: &ClimateUDEBState,
         hemi: usize,
     ) -> Vec<FloatValue> {
+        let mut kappas = vec![0.0; self.kappa_slopes.len()];
+        self.layer_diffusivities_into(state, hemi, &mut kappas);
+        kappas
+    }
+
+    /// [`Self::layer_diffusivities`], written into `kappas`.
+    fn layer_diffusivities_into(
+        &self,
+        state: &ClimateUDEBState,
+        hemi: usize,
+        kappas: &mut [FloatValue],
+    ) {
         let n = self.parameters.n_layers;
         let t_top = state.ocean_temperatures[hemi][0];
         let t_bottom = state.ocean_temperatures[hemi][n - 1];
 
         let kappa_min_m2yr = self.parameters.kappa_min_m2_per_yr();
 
-        self.kappa_slopes
-            .iter()
-            .map(|slope| {
-                let k = (slope * (t_top - t_bottom) + self.parameters.vertical_diffusivity)
-                    * DIFFUSIVITY_CM2S_TO_M2YR;
-                k.at_least(kappa_min_m2yr)
-            })
-            .collect()
+        for (kappa, slope) in kappas.iter_mut().zip(&self.kappa_slopes) {
+            let k = (slope * (t_top - t_bottom) + self.parameters.vertical_diffusivity)
+                * DIFFUSIVITY_CM2S_TO_M2YR;
+            *kappa = k.at_least(kappa_min_m2yr);
+        }
     }
 
     /// Step forward by dt (in years) for a single hemisphere.
@@ -56,6 +66,7 @@ impl ClimateUDEB {
     ///
     /// * `state` - Mutable reference to component state
     /// * `hemi` - Hemisphere index (0 = NH, 1 = SH)
+    /// * `column` - Room for five values per layer, which the call overwrites
     /// * `ocean_forcing` - Forcing for this hemisphere's ocean box ($\text{W/m}^2$)
     /// * `land_forcing` - Forcing for this hemisphere's land box ($\text{W/m}^2$)
     /// * `dt` - Step in years
@@ -74,6 +85,7 @@ impl ClimateUDEB {
         &self,
         state: &mut ClimateUDEBState,
         hemi: usize,
+        column: &mut [FloatValue],
         ocean_forcing: FloatValue,
         land_forcing: FloatValue,
         dt: FloatValue,
@@ -85,7 +97,11 @@ impl ClimateUDEB {
     ) -> FloatValue {
         let p = &self.parameters;
         let n = p.n_layers;
-        let kappas = self.layer_diffusivities(state, hemi);
+        // Coefficients the solve leaves unset must be zero, as in a fresh column.
+        column.fill(0.0);
+        let (kappas, coefficients) = column.split_at_mut(n);
+        self.layer_diffusivities_into(state, hemi, &mut kappas[..n - 1]);
+        let kappas = &kappas[..n - 1];
         let w = state.upwelling_rates[hemi];
         let dw = state.upwelling_delta[hemi];
         let dz = p.layer_thickness;
@@ -107,7 +123,6 @@ impl ClimateUDEB {
         };
         let denom = (lambda_land * f_l + p.land_ocean_heat_exchange) * f_o;
 
-        let mut coefficients = vec![0.0; 4 * n];
         let (a, rest) = coefficients.split_at_mut(n);
         let (b, rest) = rest.split_at_mut(n);
         let (cc, d) = rest.split_at_mut(n);

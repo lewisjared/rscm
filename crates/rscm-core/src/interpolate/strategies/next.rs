@@ -35,7 +35,7 @@ use std::cmp::min;
 /// that the y-values are shifted to the left compared to the time-values.
 /// As a result, y(1) is only used for (backward) extrapolation,
 /// it isn't actually used in the interpolation domain at all.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct NextStrategy {
     extrapolate: bool,
 }
