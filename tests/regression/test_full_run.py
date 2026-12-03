@@ -242,7 +242,8 @@ def test_forcing_subtotals(name):
     """ForcingAggregation's subtotals of the coupled run against MAGICC7's."""
     run = full_run.load()
     actual = full_run.output(full_run.reported().model, name)
-    full_run.assert_close(actual[1:], run.series(name)[1:])
+    # Summed in a different order from MAGICC7's
+    full_run.assert_close(actual[1:], run.series(name)[1:], rtol=1e-13)
 
 
 PERMAFROST_FLUX = "Net Land to Atmosphere Flux|{}|Earth System Feedbacks|Permafrost"
@@ -398,8 +399,8 @@ def test_coupled_run(load):
 
 # RSCM nitrogen averages and their CARBONCYCLE.OUT columns.
 NITROGEN_OUTPUTS = {
-    "Nitrogen Limitation Factor": ("NCYCLE_LIMIT_FACTOR", 1e-4),
-    "Net Primary Production": ("CURRENT_NPP", 1e-4),
+    "Nitrogen Limitation Factor": ("NCYCLE_LIMIT_FACTOR", 1e-7),
+    "Net Primary Production": ("CURRENT_NPP", 1e-7),
 }
 
 
@@ -421,7 +422,7 @@ def test_nitrogen_coupled_run():
     npt.assert_allclose(
         full_run.output(model, "Nitrogen Pool")[1:],
         run.series("NCYCLE_NPOOL")[:-1],
-        rtol=1e-4,
+        rtol=1e-7,
     )
     _assert_temperature(model, run)
     _assert_concentrations(model, run, ("CO2", "CH4", "N2O"))
@@ -463,7 +464,10 @@ def test_concentration_driven_run():
     )
     _assert_total_erf(model, run)
     land = "Net Atmosphere to Land Flux|CO2"
-    full_run.assert_close(full_run.output(model, land)[:-1], run.series(land)[:-1])
+    # RSCM differences pools of about 500 GtC, which rounds to 1e-13
+    full_run.assert_close(
+        full_run.output(model, land)[:-1], run.series(land)[:-1], atol=1e-12
+    )
     # MAGICC7 labels the ocean flux by the end of its year
     ocean = "Net Atmosphere to Ocean Flux|CO2"
     full_run.assert_close(full_run.output(model, ocean)[:-1], run.series(ocean)[1:])

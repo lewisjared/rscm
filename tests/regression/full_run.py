@@ -12,6 +12,8 @@ Each keeps only the variables it changes.
 from __future__ import annotations
 
 import json
+import platform
+import sys
 from dataclasses import dataclass
 from functools import cache, cached_property
 from pathlib import Path
@@ -69,18 +71,46 @@ LONG = DATA.with_name("08_ssp245_default_2300")
 
 BOXES = REGIONS[GridType.FourBox]
 
-# Relative and absolute tolerances against MAGICC7.
+# Relative and absolute tolerances against MAGICC7 where `EXACT` is false.
 # Rounding stays orders of magnitude below them and any modelling change far above.
 RTOL = 1e-9
 ATOL = 1e-12
+
+
+def _has_fma() -> bool:
+    try:
+        return " fma " in Path("/proc/cpuinfo").read_text()
+    except OSError:
+        return False
+
+
+# glibc on x86-64 with FMA rounds exp and pow as MAGICC7's binary does,
+# so RSCM matches it to the bit.
+# Other hosts round about one call in a thousand differently.
+EXACT = sys.platform == "linux" and platform.machine() == "x86_64" and _has_fma()
 
 # Global area fractions of the boxes with MAGICC7's default land fractions.
 AREA = pr.area_fractions()
 
 
-def assert_close(actual: Any, expected: Any, err_msg: str = "") -> None:
-    """Assert RSCM agrees with MAGICC7 within `RTOL` and `ATOL`."""
-    npt.assert_allclose(actual, expected, rtol=RTOL, atol=ATOL, err_msg=err_msg)
+def assert_close(
+    actual: Any,
+    expected: Any,
+    err_msg: str = "",
+    *,
+    rtol: float = 0.0,
+    atol: float = 0.0,
+) -> None:
+    """Assert RSCM matches MAGICC7 to the bit, or within `rtol` and `atol` if given.
+
+    Off the reference host (`EXACT` false) the tolerances widen to `RTOL` and `ATOL`.
+    """
+    if not EXACT:
+        rtol, atol = max(rtol, RTOL), max(atol, ATOL)
+    if rtol == 0.0 and atol == 0.0:
+        npt.assert_array_equal(actual, expected, err_msg=err_msg)
+    else:
+        npt.assert_allclose(actual, expected, rtol=rtol, atol=atol, err_msg=err_msg)
 
 
 @dataclass(frozen=True)
@@ -202,11 +232,13 @@ VARIANTS = (
     "gifford_fertilisation",
     "respiration_fertscale",
     "no_carbon_temperature_feedback",
+    "hilda_ocean",
+    "bern_2d_ocean",
 )
 
 
 # AR6 ensemble members kept as fixtures, `generate_ar6_ensemble.MEMBERS`.
-AR6_MEMBERS = (*range(0, 600, 30), 9, 126, 167, 444, 489)
+AR6_MEMBERS = (*range(0, 600, 30), 9, 85, 126, 167, 243, 371, 444, 489)
 
 
 @cache
