@@ -206,7 +206,10 @@ The fossil CH4 burden that feeds `CH4_2CO2_OXIDISATION_EMIS` then grows from
 fossil emissions scaled by `CH4_INVERSE_EMIS` over the anthropogenic total,
 fossil plus biomass burning.
 RSCM reaches parity with MAGICC7 on both.
-`CH4Chemistry` finds the inverse emissions with the secant method.
+`CH4Chemistry` finds the emissions that drive it with the secant method.
+It reports `Inverse Emissions|CH4` as MAGICC7 does:
+the concentration change plus the sink at the mean concentration and this year's lifetime,
+less natural and permafrost emissions.
 
 ## Issues in MAGICC7
 

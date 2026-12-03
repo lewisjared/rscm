@@ -367,7 +367,14 @@ impl Component for CH4Chemistry {
         }
         .write_to(out);
         if self.parameters.concentration_switch_year.is_some() {
-            out.set(INVERSE_EMISSIONS_CH4, inverse_emissions);
+            // MAGICC7 reports the emissions that balance the change with this year's sink
+            let mean = 0.5 * (ch4_start + new_concentration);
+            let sink_rate = 1.0 / oh_lifetime + 1.0 / self.parameters.non_oh_lifetime();
+            let reported = self
+                .concentration_to_burden((new_concentration - ch4_start) + sink_rate * mean)
+                - self.parameters.natural_emissions
+                - permafrost;
+            out.set(INVERSE_EMISSIONS_CH4, reported);
         }
         Ok(())
     }

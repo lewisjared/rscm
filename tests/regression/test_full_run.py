@@ -440,6 +440,19 @@ def test_default_run():
         model, run, ("CO2", "CH4", "N2O", *full.halocarbon_species())
     )
     _assert_total_erf(model, run)
+    _assert_diagnostics(model, run)
+
+
+def _assert_diagnostics(model, run):
+    """The N2O lifetime and ocean surface pCO2, which MAGICC7 writes only when asked."""
+    full_run.assert_close(
+        full_run.output(model, "Lifetime|N2O")[:-1], run.series("N2O_TAUTOT")[:-1]
+    )
+    # MAGICC7 reports the second year's pCO2 in the first
+    full_run.assert_close(
+        full_run.output(model, "Ocean Surface Partial Pressure|CO2")[1:],
+        run.series("PCO2S_CONC")[1:],
+    )
 
 
 def test_default_run_to_2300():
@@ -471,12 +484,11 @@ def test_concentration_driven_run():
     # MAGICC7 labels the ocean flux by the end of its year
     ocean = "Net Atmosphere to Ocean Flux|CO2"
     full_run.assert_close(full_run.output(model, ocean)[:-1], run.series(ocean)[1:])
-    # Within 0.2%, worst in the 1750s
-    npt.assert_allclose(
+    full_run.assert_close(
         full_run.output(model, "Inverse Emissions|CH4")[:-1],
         run.series("CH4_INVERSE_EMMS")[:-1],
-        rtol=2e-3,
     )
+    _assert_diagnostics(model, run)
 
 
 @pytest.mark.parametrize("member", full_run.AR6_MEMBERS)
