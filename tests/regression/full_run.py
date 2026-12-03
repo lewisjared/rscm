@@ -12,8 +12,7 @@ Each keeps only the variables it changes.
 from __future__ import annotations
 
 import json
-import platform
-import sys
+import math
 from dataclasses import dataclass
 from functools import cache, cached_property
 from pathlib import Path
@@ -77,17 +76,16 @@ RTOL = 1e-9
 ATOL = 1e-12
 
 
-def _has_fma() -> bool:
-    try:
-        return " fma " in Path("/proc/cpuinfo").read_text()
-    except OSError:
-        return False
+# Inputs whose exp rounds differently in glibc's FMA and SSE2 code, with the FMA result.
+_EXP_PROBES = (
+    ("0x1.b2e05ad408cc8p+1", "0x1.de370c4827c5bp+4"),
+    ("-0x1.3cffdf3baa54ep+2", "0x1.cec6031da45bfp-8"),
+    ("0x1.a02372d632ec0p-3", "0x1.39add0a060ffdp+0"),
+)
 
-
-# glibc on x86-64 with FMA rounds exp and pow as MAGICC7's binary does,
-# so RSCM matches it to the bit.
-# Other hosts round about one call in a thousand differently.
-EXACT = sys.platform == "linux" and platform.machine() == "x86_64" and _has_fma()
+# RSCM matches MAGICC7 to the bit only where libm rounds as MAGICC7's binary does,
+# which glibc's FMA code does.
+EXACT = all(math.exp(float.fromhex(x)) == float.fromhex(y) for x, y in _EXP_PROBES)
 
 # Global area fractions of the boxes with MAGICC7's default land fractions.
 AREA = pr.area_fractions()
@@ -103,14 +101,11 @@ def assert_close(
 ) -> None:
     """Assert RSCM matches MAGICC7 to the bit, or within `rtol` and `atol` if given.
 
-    Off the reference host (`EXACT` false) the tolerances widen to `RTOL` and `ATOL`.
+    Where libm rounds differently (`EXACT` false) they widen to `RTOL` and `ATOL`.
     """
     if not EXACT:
         rtol, atol = max(rtol, RTOL), max(atol, ATOL)
-    if rtol == 0.0 and atol == 0.0:
-        npt.assert_array_equal(actual, expected, err_msg=err_msg)
-    else:
-        npt.assert_allclose(actual, expected, rtol=rtol, atol=atol, err_msg=err_msg)
+    npt.assert_allclose(actual, expected, rtol=rtol, atol=atol, err_msg=err_msg)
 
 
 @dataclass(frozen=True)

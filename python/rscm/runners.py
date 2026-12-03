@@ -251,11 +251,10 @@ def run_ensemble(  # noqa: PLR0913
     wanted = [[o for o in outputs if o in have or o not in anywhere] for have in stored]
 
     def run(
-        group: tuple[
-            tuple[list[int], Compiled, Sequence[Patch] | PatchTable], list[str]
-        ],
+        group: tuple[list[int], Compiled, Sequence[Patch] | PatchTable],
+        kept: list[str],
     ) -> tuple[list[int], EnsembleOutput]:
-        (rows, compiled, patches), kept = group
+        rows, compiled, patches = group
         out = _run_ensemble(
             compiled.template,
             [compiled.scenarios[name] for name in names],
@@ -267,16 +266,17 @@ def run_ensemble(  # noqa: PLR0913
 
     # Every group's runs share the pool, so one group's tail does not leave it idle.
     with ThreadPoolExecutor(len(prepared)) as executor:
-        runs = list(executor.map(run, zip(prepared, wanted)))
+        runs = list(executor.map(run, prepared, wanted))
 
     time = runs[0][1].time
     values = np.full((len(names), n, len(outputs), len(time)), np.nan)
     units: dict[str, str] = {}
     labels = _labels(members, n)
     errors = []
+    column = {o: i for i, o in enumerate(outputs)}
     for rows, out in runs:
-        columns = [list(outputs).index(o) for o in out.outputs]
-        values[np.ix_(range(len(names)), rows, columns)] = out.values
+        columns = [column[o] for o in out.outputs]
+        values[:, np.asarray(rows)[:, None], columns] = out.values
         units.update(zip(out.outputs, out.units))
         errors += [(s, rows[m], msg) for s, m, msg in out.errors]
     return EnsembleResult(

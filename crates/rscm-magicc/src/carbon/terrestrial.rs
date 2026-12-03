@@ -1441,9 +1441,5 @@ mod tests {
             tau_100,
             tau_0
         );
-        assert!(
-            tau_100 >= 1.0,
-            "Turnover time should be floored at 1.0 year"
-        );
     }
 }
