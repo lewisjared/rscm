@@ -200,6 +200,8 @@ def run_ensemble(  # noqa: PLR0913
         A mapping from column name to one value per member, or a `pandas.DataFrame`.
     outputs
         The variables to keep.
+        A group whose structure does not store one, such as a group without permafrost,
+        gets NaN for it with no error.
     time_axis
         The time axis every model runs on.
     n_threads
@@ -242,37 +244,48 @@ def run_ensemble(  # noqa: PLR0913
             patches = [Patch() for _ in rows]
         prepared.append((rows, compiled, patches))
 
+    # A group whose structure lacks an output gets NaN for it.
+    # An output no group stores goes to every group, so the run names it.
+    stored = [set(compiled.template.variables) for _, compiled, _ in prepared]
+    anywhere = set().union(*stored)
+    wanted = [[o for o in outputs if o in have or o not in anywhere] for have in stored]
+
     def run(
-        group: tuple[list[int], Compiled, Sequence[Patch] | PatchTable],
+        group: tuple[
+            tuple[list[int], Compiled, Sequence[Patch] | PatchTable], list[str]
+        ],
     ) -> tuple[list[int], EnsembleOutput]:
-        rows, compiled, patches = group
+        (rows, compiled, patches), kept = group
         out = _run_ensemble(
             compiled.template,
             [compiled.scenarios[name] for name in names],
             patches,
-            list(outputs),
+            kept,
             pool=pool,
         )
         return rows, out
 
     # Every group's runs share the pool, so one group's tail does not leave it idle.
     with ThreadPoolExecutor(len(prepared)) as executor:
-        runs = list(executor.map(run, prepared))
+        runs = list(executor.map(run, zip(prepared, wanted)))
 
-    _, first = runs[0]
-    values = np.full((len(names), n, *first.values.shape[2:]), np.nan)
+    time = runs[0][1].time
+    values = np.full((len(names), n, len(outputs), len(time)), np.nan)
+    units: dict[str, str] = {}
     labels = _labels(members, n)
     errors = []
     for rows, out in runs:
-        values[:, rows] = out.values
+        columns = [list(outputs).index(o) for o in out.outputs]
+        values[np.ix_(range(len(names)), rows, columns)] = out.values
+        units.update(zip(out.outputs, out.units))
         errors += [(s, rows[m], msg) for s, m, msg in out.errors]
     return EnsembleResult(
         values=values,
         scenarios=names,
         members=labels,
-        outputs=first.outputs,
-        units=first.units,
-        time=first.time,
+        outputs=list(outputs),
+        units=[units[o] for o in outputs],
+        time=time,
         errors=[(names[s], labels[m], msg) for s, m, msg in sorted(errors)],
         groups=len(runs),
     )

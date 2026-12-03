@@ -1139,6 +1139,9 @@ class Template:
     def layout(self) -> PrescribedLayout:
         """The layout prescribed data must match."""
     @property
+    def variables(self) -> list[str]:
+        """The name of each variable a member stores, prescribed ones included."""
+    @property
     def time_axis(self) -> TimeAxis: ...
     def prepare(self, prescribed: TimeseriesCollection) -> Scenario:
         """

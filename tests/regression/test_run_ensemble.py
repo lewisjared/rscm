@@ -89,3 +89,25 @@ def test_every_ar6_member_runs_in_one_group():
     assert result.values.shape[1] == 600
     for member in (9, 167, 489, 570):
         assert_matches_own_spec(result, member, member)
+
+
+def test_a_group_without_an_output_gets_nan():
+    member = full_run.AR6_MEMBERS[0]
+    table = full_run.ar6_table([member, member])
+    table["pf_apply"] = [0, 1]
+    run = full_run.load_default()
+    permafrost = "Emissions|CH4|Permafrost"
+    result = rscm.run_ensemble(
+        magicc7,
+        structure(),
+        {"ssp245": full_run.magicc7_emissions(run)},
+        table,
+        [*OUTPUTS, permafrost],
+        run.time_axis,
+    )
+    assert result.groups == 2
+    assert result.errors == []
+    assert result.outputs == [*OUTPUTS, permafrost]
+    assert np.isnan(result.values[0, 0, 3]).all()
+    assert np.isfinite(result.values[0, 1, 3, :-1]).all()
+    assert np.isfinite(result.values[0, :, 0]).all()
