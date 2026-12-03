@@ -1564,7 +1564,8 @@ def run_ensemble(
         Run the steps every scenario's prescribed data agrees on once per member,
         then continue each scenario from them.
         The results are the same, bitwise, unless a component reads prescribed data
-        more than a step ahead or its initialise hook reads data past those steps.
+        more than a step ahead, its initialise hook reads data past those steps,
+        or its state holds a non-finite float that its serialisation does not keep.
 
     Raises
     ------

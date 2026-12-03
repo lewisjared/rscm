@@ -400,6 +400,8 @@ pub struct ComponentMetadata {
 ///
 /// Uses `#[typetag::serde]` for automatic type registry, enabling polymorphic
 /// serialisation of `Box<dyn ComponentState>` without manual type tagging.
+/// Checkpoints and shared ensemble history copy a state through JSON,
+/// so a float field that can be NaN or infinite needs `#[serde(with = "rscm_core::non_finite")]`.
 #[typetag::serde(tag = "state_type")]
 pub trait ComponentState: Debug + Send + Sync + Any {
     /// Downcast to concrete type for component use

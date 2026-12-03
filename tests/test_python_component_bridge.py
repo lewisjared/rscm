@@ -449,9 +449,12 @@ def test_sharing_history_continues_python_components_as_they_are():
     scenarios = [scenario, template.prepare(data)]
 
     def run(share_history):
-        return run_ensemble(
+        output = run_ensemble(
             template, scenarios, [Patch()], ["Out"], share_history=share_history
-        ).values
+        )
+        assert output.errors == []
+        assert np.isfinite(output.values).any(axis=-1).all()
+        return output.values
 
     np.testing.assert_array_equal(run(True), run(False))
 

@@ -90,6 +90,8 @@ pub struct EnsembleOptions {
     ///
     /// The results are the same, bit for bit, unless a component reads prescribed data
     /// more than a step ahead or its initialise hook reads data past the shared steps.
+    /// Each state is copied as a checkpoint saves it, so it must keep non-finite floats as
+    /// [`crate::component::ComponentState`] describes.
     pub share_history: bool,
 }
 
