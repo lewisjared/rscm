@@ -246,6 +246,22 @@ impl ClimateUDEB {
             )));
         }
 
+        // MAGICC7 stops on both as unphysical.
+        let alpha = parameters.temperature_adjustment_alpha;
+        if alpha.is_nan() || alpha < 1.0 {
+            return Err(RSCMError::Error(format!(
+                "invalid temperature_adjustment_alpha: must be at least 1, got {}",
+                parameters.temperature_adjustment_alpha
+            )));
+        }
+        let gamma = parameters.temperature_adjustment_gamma;
+        if gamma.is_nan() || gamma > 0.0 {
+            return Err(RSCMError::Error(format!(
+                "invalid temperature_adjustment_gamma: must not be positive, got {}",
+                parameters.temperature_adjustment_gamma
+            )));
+        }
+
         let subannual_forcing = parameters
             .subannual_forcing
             .clone()
@@ -707,10 +723,7 @@ impl ClimateUDEB {
             } else {
                 (initial, initial)
             };
-            (
-                f.scale * (f.efficacy / previous),
-                f.scale * (f.efficacy / current),
-            )
+            (f.efficacy / previous, f.efficacy / current)
         });
 
         // Pre-compute ground heat capacity if enabled
@@ -747,7 +760,8 @@ impl ClimateUDEB {
                     } else {
                         subannual_scales.0
                     };
-                    values.map(|v| v * scale)
+                    // MAGICC7 scales the values on reading, before applying the efficacy.
+                    values.map(|v| (v * extra.scale) * scale)
                 }
                 None => [0.0; 4],
             };
@@ -2049,6 +2063,27 @@ mod tests {
     }
 
     #[test]
+    fn test_unphysical_temperature_adjustment_rejected() {
+        for (alpha, gamma) in [(0.99, -0.002), (1.04, 0.001), (FloatValue::NAN, -0.002)] {
+            let params = ClimateUDEBParameters {
+                temperature_adjustment_alpha: alpha,
+                temperature_adjustment_gamma: gamma,
+                ..Default::default()
+            };
+            assert!(
+                ClimateUDEB::from_parameters(params).is_err(),
+                "alpha={alpha}, gamma={gamma} should be rejected"
+            );
+        }
+        let params = ClimateUDEBParameters {
+            temperature_adjustment_alpha: 1.0,
+            temperature_adjustment_gamma: 0.0,
+            ..Default::default()
+        };
+        assert!(ClimateUDEB::from_parameters(params).is_ok());
+    }
+
+    #[test]
     fn test_invalid_co2_efficacy_rejected() {
         // Zero should be rejected
         let mut params = ClimateUDEBParameters {
@@ -2225,7 +2260,8 @@ mod tests {
             .unwrap()
         };
         let raw = component(box_values, 0.74, 1.2, 1.1);
-        let prescaled = component(box_values.map(|v| v * 0.74 * (1.2 / 1.1)), 1.0, 1.0, 1.0);
+        // MAGICC7 scales on reading and applies the efficacy later, so the order is exact.
+        let prescaled = component(box_values.map(|v| (v * 0.74) * (1.2 / 1.1)), 1.0, 1.0, 1.0);
 
         let items = yearly_items([0.0, 1.0, 2.0, 3.0]);
         let (mut state_raw, mut state_prescaled) = (raw.initial_state(), prescaled.initial_state());
@@ -2236,7 +2272,14 @@ mod tests {
             prescaled
                 .solve_with_state(year, year + 1.0, &input_state, &mut state_prescaled)
                 .unwrap();
-            assert_same_climate(&state_raw, &state_prescaled, 1e-12);
+            assert_eq!(
+                state_raw.ocean_temperatures,
+                state_prescaled.ocean_temperatures
+            );
+            assert_eq!(
+                state_raw.land_temperatures,
+                state_prescaled.land_temperatures
+            );
         }
     }
 

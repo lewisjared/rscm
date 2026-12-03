@@ -89,3 +89,72 @@ def test_every_ar6_member_runs_in_one_group():
     assert result.values.shape[1] == 600
     for member in (9, 167, 489, 570):
         assert_matches_own_spec(result, member, member)
+
+
+def test_a_group_without_an_output_gets_nan():
+    member = full_run.AR6_MEMBERS[0]
+    table = full_run.ar6_table([member, member])
+    table["pf_apply"] = [0, 1]
+    run = full_run.load_default()
+    permafrost = "Emissions|CH4|Permafrost"
+    result = rscm.run_ensemble(
+        magicc7,
+        structure(),
+        {"ssp245": full_run.magicc7_emissions(run)},
+        table,
+        [*OUTPUTS, permafrost],
+        run.time_axis,
+    )
+    assert result.groups == 2
+    assert result.errors == []
+    assert result.outputs == [*OUTPUTS, permafrost]
+    assert np.isnan(result.values[0, 0, 3]).all()
+    assert np.isfinite(result.values[0, 1, 3, :-1]).all()
+    assert np.isfinite(result.values[0, :, 0]).all()
+
+
+def test_a_group_storing_no_requested_output_still_runs():
+    member = full_run.AR6_MEMBERS[0]
+    table = full_run.ar6_table([member, member])
+    table["pf_apply"] = [0, 1]
+    run = full_run.load_default()
+    permafrost = "Emissions|CH4|Permafrost"
+    result = rscm.run_ensemble(
+        magicc7,
+        structure(),
+        {"ssp245": full_run.magicc7_emissions(run)},
+        table,
+        [permafrost],
+        run.time_axis,
+    )
+    assert result.errors == []
+    assert result.outputs == [permafrost]
+    assert np.isnan(result.values[0, 0, 0]).all()
+    assert np.isfinite(result.values[0, 1, 0, :-1]).all()
+
+
+def test_a_repeated_output_fills_every_column():
+    run = full_run.load_default()
+    result = rscm.run_ensemble(
+        magicc7,
+        structure(),
+        {"ssp245": full_run.magicc7_emissions(run)},
+        full_run.ar6_table(full_run.AR6_MEMBERS[:1]),
+        [OUTPUTS[0], OUTPUTS[0]],
+        run.time_axis,
+    )
+    np.testing.assert_array_equal(result.values[0, 0, 0], result.values[0, 0, 1])
+    assert np.isfinite(result.values[0, 0, 0]).all()
+
+
+def test_no_outputs_is_rejected():
+    run = full_run.load_default()
+    with pytest.raises(ValueError):
+        rscm.run_ensemble(
+            magicc7,
+            structure(),
+            {"ssp245": full_run.magicc7_emissions(run)},
+            full_run.ar6_table(full_run.AR6_MEMBERS[:1]),
+            [],
+            run.time_axis,
+        )

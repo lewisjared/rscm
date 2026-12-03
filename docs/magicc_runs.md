@@ -467,35 +467,41 @@ The NH3 bug changes the deposition input that the translation builds.
 `tests/regression/test_full_run.py` compares both models with MAGICC7 v7.5.3 runs of SSP2-4.5
 in every year from 1750 to 2105.
 It checks four-box surface air temperature change, the CO2, CH4 and N2O concentrations and total ERF
-at a relative tolerance of 1e-9 and an absolute tolerance of 1e-12, set in `tests/regression/full_run.py`.
-The tolerance asks for scientific parity rather than bit-for-bit agreement,
-but most cases agree to the last bit.
+to the last bit, so any change in rounding fails it.
+This holds on x86-64 Linux with FMA, which CI runs on, because glibc there rounds exp and pow
+as MAGICC7's binary does.
+On other hosts about one call in a thousand rounds differently,
+so `tests/regression/full_run.py` relaxes the check to a relative 1e-9 and an absolute 1e-12.
 The cases are:
 
 - MAGICC7's default run, which prescribes concentrations until 2015 and includes permafrost.
   This case also checks every halocarbon concentration.
 - The emissions-driven run with every switch year at 1750, with and without permafrost.
 - The emissions-driven run with nitrogen limitation and deposition from emissions.
-  Its nitrogen pool, limitation factor and NPP agree within a relative 1e-4,
+  Its nitrogen pool, limitation factor and NPP agree within a relative 1e-7,
   because MAGICC7 writes them only at ASCII precision.
-- 15 variants of the emissions-driven run without permafrost,
-  each changing one climate, efficacy or method switch.
+- 17 variants of the emissions-driven run without permafrost,
+  each changing one climate, efficacy, method or ocean carbon switch.
   `VARIANTS` in `tests/regression/full_run.py` lists them.
 - The concentration-driven run, with every switch year after the run and permafrost.
   This case also checks every halocarbon concentration, the land and ocean CO2 fluxes
   and the inverse CH4 emissions.
-- 25 members of the AR6 probabilistic ensemble, run like MAGICC7's default run with each member's parameters.
+- 28 members of the AR6 probabilistic ensemble, run like MAGICC7's default run with each member's parameters.
   `AR6_MEMBERS` in `tests/regression/full_run.py` lists them.
+  Members 85, 243 and 371 refreeze permafrost completely, which amplifies any last-bit difference
+  to about 1e-6 K, so they also catch rounding changes on hosts that use the relaxed check.
 
 In the default, emissions-driven, permafrost and concentration-driven runs,
 temperature, concentrations and total ERF match MAGICC7 to the last bit in every year.
 So do temperature and concentrations in the nitrogen-limited run.
-Seven of the 15 variants also match to the last bit.
-The others stay within 7.1e-15 K in temperature and a relative 1.4e-15 in concentrations.
+All 17 variants match to the last bit in temperature and CO2 concentration.
+The ERF subtotals agree within a relative 1e-13, because RSCM sums them in a different order.
+The concentration-driven land CO2 flux agrees within 1e-12 GtC/yr,
+because RSCM takes it as the change in pools of about 500 GtC.
 The inverse CH4 emissions agree within 0.2% in the 1750s and to about a relative 1e-6 after.
 
-All 600 members of the AR6 ensemble agree within the tolerance,
-with the largest difference a fifth of it.
+All 600 members of the AR6 ensemble match MAGICC7's temperature, concentrations and permafrost emissions
+to the last bit in every year.
 `scripts/regression/generate_ar6_ensemble.py --members all` writes the whole ensemble to check.
 
 The bisection on the nitrogen pool makes the nitrogen-limited run chaotic in MAGICC7 too:

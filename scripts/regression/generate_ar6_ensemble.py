@@ -27,7 +27,9 @@ from utils import AR6_CONFIG, make_config, output_dir
 
 # Members kept in the repository: a spread across the drawnset,
 # then members that only match MAGICC7 with rounding details reproduced.
-MEMBERS = (*range(0, 600, 30), 9, 126, 167, 444, 489)
+# 85, 243 and 371 refreeze permafrost completely,
+# which amplifies any last-bit difference.
+MEMBERS = (*range(0, 600, 30), 9, 85, 126, 167, 243, 371, 444, 489)
 
 # Variables kept from each member.
 VARIABLES = (

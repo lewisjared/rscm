@@ -209,6 +209,8 @@ VARIANTS = {
     "gifford_fertilisation": {"co2_fertilization_method": 2.0},
     "respiration_fertscale": {"co2_plantboxresp_fertscale": 0.5},
     "no_carbon_temperature_feedback": {"co2_tempfeedback_switch": 0},
+    "hilda_ocean": {"oceancc_model": "HILDA"},
+    "bern_2d_ocean": {"oceancc_model": "2D-BERN"},
 }
 
 

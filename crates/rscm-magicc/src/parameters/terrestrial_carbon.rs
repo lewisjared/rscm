@@ -304,20 +304,35 @@ impl Default for TerrestrialCarbonParameters {
     }
 }
 
+/// Soil share left by the plant and detritus fractions, floored at zero.
+///
+/// Fractions [`TerrestrialCarbonParameters::normalised`] rescaled leave a rounding residual,
+/// which MAGICC7 sets to exactly zero.
+fn residual(plant: FloatValue, detritus: FloatValue) -> FloatValue {
+    let f = 1.0 - plant - detritus;
+    if f <= 4.0 * FloatValue::EPSILON {
+        0.0
+    } else {
+        f
+    }
+}
+
 impl TerrestrialCarbonParameters {
     /// Fraction of NPP going directly to soil pool (derived).
     ///
     /// Calculated as `1 - npp_to_plant_fraction - npp_to_detritus_fraction`.
     pub fn npp_to_soil_fraction(&self) -> FloatValue {
-        let f = 1.0 - self.npp_to_plant_fraction - self.npp_to_detritus_fraction;
-        f.max(0.0)
+        residual(self.npp_to_plant_fraction, self.npp_to_detritus_fraction)
     }
 
     /// Fraction of deforestation emissions from soil pool (derived).
     ///
     /// The residual of the plant and detritus fractions, floored at zero.
     pub fn deforestation_soil_fraction(&self) -> FloatValue {
-        (1.0 - self.deforestation_plant_fraction - self.deforestation_detritus_fraction).max(0.0)
+        residual(
+            self.deforestation_plant_fraction,
+            self.deforestation_detritus_fraction,
+        )
     }
 
     /// Applies the adjustments MAGICC7 makes when it initialises the carbon cycle.
@@ -561,6 +576,18 @@ mod tests {
         assert!((params.deforestation_detritus_fraction - 0.25).abs() < 1e-15);
         assert!(params.deforestation_soil_fraction().abs() < 1e-15);
         assert_eq!(params.plant_to_detritus_fraction, 1.0);
+    }
+
+    #[test]
+    fn test_rescaled_fractions_leave_exactly_zero_for_soil() {
+        // These rescale to fractions whose residual rounds to 1.1e-16.
+        let params = TerrestrialCarbonParameters {
+            npp_to_plant_fraction: 0.981297113,
+            npp_to_detritus_fraction: 0.3998165,
+            ..Default::default()
+        }
+        .normalised();
+        assert_eq!(params.npp_to_soil_fraction(), 0.0);
     }
 
     #[test]

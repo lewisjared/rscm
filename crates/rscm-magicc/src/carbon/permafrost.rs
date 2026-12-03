@@ -148,7 +148,8 @@ impl Permafrost {
             self.parameters.n_bands - i
         } as FloatValue;
         let d = -d.abs();
-        ((1.0 + d) / n - d * k / (n * n)) / (1.0 + d / 2.0 - d / (2.0 * n))
+        // Grouped as MAGICC7 groups it, because the initial pools must match to the bit.
+        ((1.0 + d) / n - d * (k / (n * n))) / (1.0 + d / 2.0 - d / (2.0 * n))
     }
 
     /// Mineral soil and peat carbon of band `i` before any thaw (GtC).

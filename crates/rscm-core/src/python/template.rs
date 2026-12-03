@@ -67,6 +67,15 @@ impl PyTemplate {
         PyPrescribedLayout(self.0.layout().clone())
     }
 
+    /// The name of each variable a member stores, prescribed ones included.
+    #[getter]
+    fn variables(&self) -> Vec<String> {
+        self.0
+            .stored_variables()
+            .map(|(name, _)| name.to_string())
+            .collect()
+    }
+
     #[getter]
     fn time_axis(&self) -> PyTimeAxis {
         PyTimeAxis(self.0.time_axis().clone())

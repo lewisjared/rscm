@@ -104,6 +104,10 @@ pub enum IRFForm {
         coefficients: Vec<FloatValue>,
         /// Characteristic timescales $\tau_i$ in years.
         timescales: Vec<FloatValue>,
+        /// Divide `t` by each timescale rather than multiply by its reciprocal,
+        /// as MAGICC7's pre-switch 2D-BERN and HILDA IRFs do.
+        #[serde(default)]
+        divide: bool,
     },
 }
 
@@ -120,6 +124,7 @@ impl IRFForm {
                 constant,
                 coefficients,
                 timescales,
+                divide,
             } => {
                 debug_assert_eq!(
                     coefficients.len(),
@@ -130,7 +135,8 @@ impl IRFForm {
                 );
                 let mut sum = *constant;
                 for (a, tau) in coefficients.iter().zip(timescales.iter()) {
-                    sum += (-(t * tau.recip())).exp() * a;
+                    let x = if *divide { t / tau } else { t * tau.recip() };
+                    sum += (-x).exp() * a;
                 }
                 sum
             }
@@ -404,6 +410,7 @@ impl OceanCarbonParameters {
                 constant: 0.01481883,
                 coefficients: vec![0.70367, 0.0664848, 0.0383437, 0.249664, 0.0194392],
                 timescales: vec![0.7017658, 15.28116, 65.35929, 2.348814, 347.547],
+                divide: false,
             },
 
             mixed_layer_depth: 50.9,
@@ -444,18 +451,18 @@ impl OceanCarbonParameters {
             irf_scale: 0.9492864,
             irf_switch_time: 9.9,
 
-            // Early IRF: exponential sum (MAGICC7 lines 466-471)
+            // In the order and form of MAGICC7's `FUNCTION_OCNIRF_2D`, which set the rounding.
             irf_early: IRFForm::ExponentialSum {
                 constant: 0.058648,
-                coefficients: vec![0.07515, 0.079338, 0.41413, 0.24845, 0.12429],
-                timescales: vec![9.6218, 9.2364, 0.7603, 0.16294, 0.032825],
+                coefficients: vec![0.12429, 0.41413, 0.07515, 0.079338, 0.24845],
+                timescales: vec![0.032825, 0.7603, 9.6218, 9.2364, 0.16294],
+                divide: true,
             },
-
-            // Late IRF: exponential sum (MAGICC7 lines 491-496)
             irf_late: IRFForm::ExponentialSum {
                 constant: 0.013691,
-                coefficients: vec![0.012456, 0.026933, 0.026994, 0.036608, 0.06738],
-                timescales: vec![331.54, 107.57, 38.946, 11.677, 10.515],
+                coefficients: vec![0.036608, 0.026994, 0.026933, 0.06738, 0.012456],
+                timescales: vec![11.677, 38.946, 107.57, 10.515, 331.54],
+                divide: false,
             },
 
             mixed_layer_depth: 50.0,
@@ -496,18 +503,18 @@ impl OceanCarbonParameters {
             irf_scale: 0.9492864,
             irf_switch_time: 2.0,
 
-            // Early IRF: exponential sum (MAGICC7 lines 516-521)
+            // In the order and form of MAGICC7's `FUNCTION_OCNIRF_HILDA`, which set the rounding.
             irf_early: IRFForm::ExponentialSum {
                 constant: 0.12935,
-                coefficients: vec![0.24093, 0.24071, 0.17003, 0.21898],
-                timescales: vec![4.9792, 0.96083, 0.26936, 0.034569],
+                coefficients: vec![0.21898, 0.17003, 0.24071, 0.24093],
+                timescales: vec![0.034569, 0.26936, 0.96083, 4.9792],
+                divide: true,
             },
-
-            // Late IRF: exponential sum (MAGICC7 lines 541-546)
             irf_late: IRFForm::ExponentialSum {
                 constant: 0.022936,
-                coefficients: vec![0.035549, 0.037820, 0.089318, 0.13963, 0.24278],
-                timescales: vec![232.30, 68.736, 18.601, 5.2528, 1.2679],
+                coefficients: vec![0.24278, 0.13963, 0.089318, 0.037820, 0.035549],
+                timescales: vec![1.2679, 5.2528, 18.601, 68.736, 232.30],
+                divide: false,
             },
 
             mixed_layer_depth: 75.0,
@@ -1061,7 +1068,7 @@ mod tests {
         let IRFForm::ExponentialSum { timescales, .. } = &params.irf_early else {
             panic!("2D-BERN early IRF should be an exponential sum");
         };
-        assert_eq!(timescales[4], 0.032825);
+        assert_eq!(timescales[0], 0.032825);
         let IRFForm::ExponentialSum { constant, .. } = &params.irf_late else {
             panic!("2D-BERN late IRF should be an exponential sum");
         };
