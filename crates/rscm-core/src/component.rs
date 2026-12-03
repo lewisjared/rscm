@@ -534,9 +534,10 @@ pub trait Component: Debug + Send + Sync {
         Ok(())
     }
 
-    /// A copy for one member to run, or `None` when members may share this instance.
+    /// A copy for one member to run, as this instance is now, or `None` when members may share this instance.
     ///
     /// Override it for a component whose solve changes its own fields, such as a Python one.
+    /// Initialising and continuing shared history copy an instance mid-run, so the copy must keep those fields.
     fn member_instance(&self) -> RSCMResult<Option<Arc<dyn Component>>> {
         Ok(None)
     }

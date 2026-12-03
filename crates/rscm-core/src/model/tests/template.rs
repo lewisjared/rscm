@@ -6,7 +6,10 @@ use crate::component::{
 };
 use crate::errors::RSCMResult;
 use crate::interpolate::strategies::{InterpolationStrategy, PreviousStrategy};
-use crate::model::{template, Branch, Model, ModelBuilder, Patch, Record};
+use crate::model::{
+    run_members, template, Branch, EnsembleOptions, Members, Model, ModelBuilder, Patch, Pool,
+    Record,
+};
 use crate::spatial::ScalarGrid;
 use crate::state::{FourBoxSlice, StateValue};
 use crate::timeseries::{FloatValue, Time, TimeAxis, Timeseries};
@@ -610,10 +613,11 @@ impl Component for Tally {
     }
 
     fn member_instance(&self) -> RSCMResult<Option<Arc<dyn Component>>> {
+        let calls = self.calls.load(std::sync::atomic::Ordering::Relaxed);
         Ok(self.private.then(|| {
             Arc::new(Tally {
                 private: true,
-                ..Tally::default()
+                calls: calls.into(),
             }) as Arc<dyn Component>
         }))
     }
@@ -640,4 +644,42 @@ fn a_replacement_that_needs_its_own_instance_gets_one_per_member() {
     let first = run(template.instantiate(&scenario, &patch).unwrap());
     let second = run(template.instantiate(&scenario, &patch).unwrap());
     assert_eq!(first, second);
+}
+
+#[test]
+fn sharing_history_continues_a_private_instance_as_it_is() {
+    let mut builder = ModelBuilder::new();
+    builder
+        .with_time_axis(time_axis())
+        .with_component(Arc::new(Tally {
+            private: true,
+            ..Tally::default()
+        }))
+        .with_prescribed_collection(scenario_data("GtC / yr"));
+    let template = builder.compile().unwrap();
+    let scenario = template.prepare(scenario_data("GtC / yr")).unwrap();
+    let scenarios = [scenario.clone(), scenario];
+    let patches = [Patch::new()];
+    let run = |share_history| {
+        let options = EnsembleOptions {
+            share_history,
+            ..Default::default()
+        };
+        let output = run_members(
+            &template,
+            &scenarios,
+            Members::Patches(&patches),
+            &["Count".to_string()],
+            &Pool::new(Some(2)).unwrap(),
+            options,
+        )
+        .unwrap();
+        output
+            .values
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(run(true), run(false));
 }
