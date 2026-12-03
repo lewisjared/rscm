@@ -397,6 +397,13 @@ MAGICC_PARAMETERS: dict[str, ParameterInfo] = {
         description="Fertilisation effect on respiration",
         category="carbon_cycle",
     ),
+    "oceancc_model": ParameterInfo(
+        name="oceancc_model",
+        status=ParameterStatus.NOT_IMPLEMENTED,
+        unit=None,
+        description="Ocean carbon impulse response (3D-GFDL/2D-BERN/HILDA)",
+        category="carbon_cycle",
+    ),
 }
 
 
