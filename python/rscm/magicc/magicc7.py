@@ -411,7 +411,7 @@ def patches(
     # The table builds on the thread pool, without the GIL, while the checks run.
     with ThreadPoolExecutor(1) as executor:
         built = executor.submit(_patch_table, space, template, columns, names, n)
-        _check_members(translation, columns, n)
+        _check_members(translation, columns)
         _check_structure(space, translation, columns)
         return built.result()
 
@@ -507,12 +507,13 @@ def _check_structure(
 
 
 def _check_members(
-    translation: full.Translation, columns: Mapping[str, list[Any]], n: int
+    translation: full.Translation, columns: Mapping[str, list[Any]]
 ) -> None:
     run = (float(translation.time[0]), float(translation.time[-1]))
     resolved = dict(translation.parameters)
     issues = []
-    for member in range(n):
+    suspects = full.suspect_members(columns, resolved, run)
+    for member in np.flatnonzero(suspects).tolist():
         given = {key: column[member] for key, column in columns.items()}
         v = Validator()
         full.check_parameters(v, given, ChainMap(given, resolved), run)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import ChainMap
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -15,13 +16,13 @@ from rscm.interop import _grid_of
 from rscm.magicc import full, magicc7
 from rscm.names import Convention
 from rscm.spec import Adapter, _changed, _flatten, collection
-from rscm.validation import InputValidationError
+from rscm.validation import InputValidationError, Issue, Validator
 
 from . import full_run
 from .test_template import assert_same_timeseries, schema
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
 
     from rscm.core import Model, ParameterSpace, Scenario, Template
     from rscm.spec import ModelSpec
@@ -413,6 +414,80 @@ def test_ar6_patches_check_values_as_the_translation_does(ar6_compiled):
         InputValidationError, match=r"member 2 core_climatesensitivity: -1\.0 must be"
     ):
         magicc7.patches(spec, template, table)
+
+
+def _issues(check: Callable[[], None]) -> list[Any]:
+    try:
+        check()
+    except InputValidationError as error:
+        return list(error.issues)
+    return []
+
+
+def _per_member_issues(
+    translation: full.Translation, columns: Mapping[str, list[Any]]
+) -> list[Any]:
+    """Each member's issues from `full.check_parameters`, one member at a time."""
+    run = (float(translation.time[0]), float(translation.time[-1]))
+    resolved = dict(translation.parameters)
+    issues = []
+    for member in range(len(next(iter(columns.values())))):
+        given = {key: column[member] for key, column in columns.items()}
+        v = Validator()
+        full.check_parameters(v, given, ChainMap(given, resolved), run)
+        issues += [
+            Issue(i.kind, f"member {member} {i.location}", i.message) for i in v.issues
+        ]
+    return issues
+
+
+_BAD_NUMBERS = (np.nan, np.inf, -1.0, 0.0, 2, 1e-300, "x", None, [1.0])
+_BAD_LISTS = (
+    [0.0, 0.0, 0.0, 0.0],
+    [1.0, -1.0, 1.0, -1.0],
+    [1.0, 1.0, -1.0, -1.0],
+    [1.0, np.nan, 1.0, 1.0],
+    [1.0, 1.0],
+    ["a", 1.0, 1.0, 1.0],
+    np.ones(4),
+    "x",
+    1.0,
+)
+
+
+def test_ar6_member_checks_match_checking_each_member(ar6_compiled):
+    spec, _, _ = ar6_compiled
+    translation = magicc7._translation(spec)
+    table = {
+        **full_run.ar6_table((0, 126, 444)),
+        "rf_total_runmodus": ["ALL"] * 3,
+        "out_sealevel": [0, 0, 0],
+        "ch4_tautot_init": [8.0, 8.0, 8.0],
+    }
+    mismatched = []
+    for key, column in table.items():
+        values = _BAD_LISTS if isinstance(column[0], list) else _BAD_NUMBERS
+        for value in values:
+            columns = {**table, key: [column[0], value, column[2]]}
+            expected = _per_member_issues(translation, columns)
+            got = _issues(lambda c=columns: magicc7._check_members(translation, c))
+            if got != expected:
+                mismatched.append((key, value))
+    assert mismatched == []
+
+
+def test_ar6_member_checks_find_every_failing_member(ar6_compiled):
+    spec, _, _ = ar6_compiled
+    translation = magicc7._translation(spec)
+    table = full_run.ar6_table((0, 126, 444))
+    table["core_climatesensitivity"][0] = -1.0
+    table["rf_regions_tropoz"][2] = [0.0, 0.0, 1.0, 1.0]
+    issues = _issues(lambda: magicc7._check_members(translation, table))
+    assert [i.location for i in issues] == [
+        "member 0 core_climatesensitivity",
+        "member 2 rf_regions_tropoz",
+    ]
+    assert issues == _per_member_issues(translation, table)
 
 
 def test_ar6_patches_reject_an_unknown_key(ar6_compiled):
