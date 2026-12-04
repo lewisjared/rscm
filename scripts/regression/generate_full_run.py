@@ -141,8 +141,14 @@ SEALEVEL_VARIABLES = (
     ),
 )
 
+# Diagnostics that MAGICC7 writes only when asked.
+DIAGNOSTICS = ["DAT_N2O_TAUTOT", "DAT_PCO2S_CONC", "DAT_CH4_INVERSE_EMMS"]
+
 # MAGICC7's own default: concentrations prescribed until 2015, and permafrost on.
-DEFAULT = make_config(startyear=1750, endyear=2105, core_climatesensitivity=3.0)
+DEFAULT_SWITCHES = make_config(
+    startyear=1750, endyear=2105, core_climatesensitivity=3.0
+)
+DEFAULT = make_config(DEFAULT_SWITCHES, out_dynamic_vars=DIAGNOSTICS)
 
 # Variables kept from the default run.
 DEFAULT_VARIABLES = (
@@ -150,6 +156,9 @@ DEFAULT_VARIABLES = (
     "Atmospheric Concentrations|*",
     "Effective Radiative Forcing",
     "Effective Radiative Forcing|Volcanic",
+    "N2O_TAUTOT",
+    "PCO2S_CONC",
+    "CH4_INVERSE_EMMS",
 )
 
 # Variables kept from each variant.
@@ -172,7 +181,7 @@ CONCENTRATIONS = make_config(
     out_dynamic_vars=[
         "DAT_CO2_AIR2LAND_FLUX",
         "DAT_CO2_AIR2OCEAN_FLUX",
-        "DAT_CH4_INVERSE_EMMS",
+        *DIAGNOSTICS,
     ],
 )
 
@@ -181,11 +190,10 @@ CONCENTRATIONS_VARIABLES = (
     *DEFAULT_VARIABLES,
     "Net Atmosphere to Land Flux|CO2",
     "Net Atmosphere to Ocean Flux|CO2",
-    "CH4_INVERSE_EMMS",
 )
 
 # The default run beyond 500 years, longer than any cap on the ocean flux history.
-LONG = make_config(DEFAULT, endyear=2300)
+LONG = make_config(DEFAULT_SWITCHES, endyear=2300)
 
 # Variables kept from the long run, with its emissions after the reference run ends.
 LONG_VARIABLES = (*VARIANT_VARIABLES, "Emissions|*")

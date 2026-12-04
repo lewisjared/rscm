@@ -390,8 +390,8 @@ structure["natural_emissions"] = magicc7.natural_emissions(structure, emissions)
 model = rscm.run_one(magicc7, structure, emissions, time_axis)
 ```
 
-`CH4Chemistry` writes the anthropogenic CH4 emissions that reproduce the prescribed concentration
-as `Inverse Emissions|CH4`, net of any permafrost emissions.
+`CH4Chemistry` writes the anthropogenic CH4 emissions that balance the prescribed concentration change
+against the year's sink as `Inverse Emissions|CH4`, net of any permafrost emissions.
 The model calculates no other inverse emissions, so `Net Emissions|CO2` of `CO2Budget`
 is the net source the prescribed CO2 implies rather than fossil emissions.
 The components still read their emissions inputs:

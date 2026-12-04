@@ -222,13 +222,24 @@ impl Component for N2OChemistry {
             t_next - t_current,
         );
 
-        let new_concentration = prescribed_concentration(
+        let prescribed = prescribed_concentration(
             input_state,
             ATMOSPHERIC_CONCENTRATIONS_N2O,
             p.concentration_switch_year,
             t_next,
-        )
-        .unwrap_or(new_concentration);
+        );
+        // MAGICC7 recomputes the lifetime from the prescribed concentration at the end of the step
+        let lifetime = match prescribed {
+            Some(next) => {
+                self.meridional_flux_scale(temperature_change)
+                    * p.initial_n2o_lifetime
+                    * (next / n2o_reference)
+                        .at_least(1.0)
+                        .powf(p.lifetime_feedback)
+            }
+            None => lifetime,
+        };
+        let new_concentration = prescribed.unwrap_or(new_concentration);
 
         let outputs = N2OChemistryOutputs {
             n2o_concentration: new_concentration,
