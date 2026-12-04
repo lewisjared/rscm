@@ -90,7 +90,7 @@ See [validation and exit codes](../magicc_runs.md#validation-and-exit-codes).
 - **Halocarbon Chemistry**: only MAGICC7's species, with their default lifetimes and atoms.
   F-gases and Montreal Protocol gases share the variable lifetime switches.
 - **Forcing**: no holding forcing constant after a year (`RF_*_CONSTANTAFTERYR`),
-  forcing-only run modes (`RF_TOTAL_RUNMODUS`), initialisation methods other than the default,
+  the `NONCO2EMISSIONS` run mode, initialisation methods other than the default,
   extra forcing files or future volcanic means other than the default.
 - **Ocean Carbon**: no BOXDIFF IRF, radiative-only switch, biological pump or circulation change.
 - **CO2 Budget**: no concentration cap, no inverse fossil emissions while CO2 is prescribed,

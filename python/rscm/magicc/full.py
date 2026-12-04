@@ -316,6 +316,39 @@ SUMMATION: list[Any] = [
 ]
 """Order in which MAGICC7 adds the agents into its total, nesting its subtotals."""
 
+
+def _agents_in(terms: list[Any]) -> tuple[str, ...]:
+    return tuple(
+        name
+        for term in terms
+        for name in (_agents_in(term) if isinstance(term, list) else (term,))
+    )
+
+
+_AGENTS = _agents_in(SUMMATION)
+
+TOTAL_RUN_MODES: dict[str, tuple[str, ...] | None] = {
+    "ALL": None,
+    "ANTHROPOGENIC": tuple(a for a in _AGENTS if a not in NATURAL_AGENTS),
+    "NATURAL": NATURAL_AGENTS,
+    "CO2": ("CO2",),
+    "CO2CH4N2O": ("CO2", "CH4", "N2O"),
+    "GHG": GREENHOUSE_GASES,
+    "AEROSOL": tuple(a for a in _AGENTS if a.startswith("Aerosols|")),
+    "STRATO3": ("Ozone|Stratospheric",),
+    "TROPO3": ("Ozone|Tropospheric",),
+    "QEXTRA": (),
+}
+"""
+Agents in the total of each ``rf_total_runmodus``, or None for every agent.
+
+``QEXTRA`` totals only extra forcing, which is zero without ``rf_extra_read``.
+``NONCO2EMISSIONS`` is missing, as it also zeroes CO2 emissions in the carbon cycle.
+"""
+
+VOLCANIC_RUN_MODES = ("ALL", "NATURAL")
+"""``rf_total_runmodus`` values whose climate model adds monthly volcanic forcing."""
+
 EFFICACY_ERF_2XCO2 = 3.71
 """
 2xCO2 effective radiative forcing behind MAGICC7's internal efficacies
@@ -894,6 +927,8 @@ def climate_parameters(
 ) -> dict[str, Any]:
     """ClimateUDEB parameters, with regional and monthly volcanic forcing.
 
+    The run modes in `VOLCANIC_RUN_MODES` alone have volcanic forcing.
+
     With ``end_year``, months after the run ends are left out,
     also from the regional pattern.
     ``bugs`` selects the bugs to reproduce, see `reproduced_bugs`.
@@ -907,6 +942,7 @@ def climate_parameters(
         base["upwelling_threshold_temperature_sh"] = p["core_upwell_thresh_temp_sh"]
     base["include_unset_lamcalc_error"] = _included(bugs)["unset_lamcalc_error"]
     method = EFFICACY_METHODS[p["rf_efficacy_apply"]]
+    with_volcanic = _upper(p["rf_total_runmodus"]) in VOLCANIC_RUN_MODES
     return {
         **base,
         "include_land_heat_capacity": bool(p["core_landheatcapacity_apply"]),
@@ -925,7 +961,9 @@ def climate_parameters(
             ),
             initial_erf_2xco2=EFFICACY_ERF_2XCO2,
             until=end_year,
-        ),
+        )
+        if with_volcanic
+        else None,
     }
 
 
@@ -1028,6 +1066,12 @@ _PATTERN_KEYS = {
     DUST: "aer_dir",
     BIOMASS: "aer_dir",
 }
+
+
+def _total_agents(parameters: Mapping[str, Any]) -> list[str] | None:
+    """ForcingAggregation ``total_agents`` of ``rf_total_runmodus``."""
+    agents = TOTAL_RUN_MODES[_upper(parameters["rf_total_runmodus"])]
+    return None if agents is None else [child(ERF, a) for a in agents]
 
 
 def _summation(terms: list[Any]) -> list[Any]:
@@ -1488,6 +1532,7 @@ def _check_choices(v: Validator, p: Mapping[str, Any]) -> None:
             ("OLBL", "IPCCTAR"),
         ),
         ("rf_efficacy_apply", p["rf_efficacy_apply"], tuple(EFFICACY_METHODS)),
+        ("rf_total_runmodus", _upper(p["rf_total_runmodus"]), tuple(TOTAL_RUN_MODES)),
         *(
             (f"rf_{agent}_apply", p[f"rf_{agent}_apply"], tuple(SCALING_APPLY))
             for agent in SCALED_AGENTS
@@ -1984,7 +2029,8 @@ def translate_configuration(  # noqa: PLR0913
             "scaling": p["slr_expansion_scaling"],
             "start_year": float(p["slr_expansion_startyear"]),
         }
-    v.finite("file_volcanic_rf", climate["subannual_forcing"]["values"])
+    if climate["subannual_forcing"]:
+        v.finite("file_volcanic_rf", climate["subannual_forcing"]["values"])
     v.raise_if_any()
     agents = forcing_agents(p, time, {}, {})
     permafrost = {"include_permafrost": bool(p["pf_apply"])}
@@ -2066,6 +2112,7 @@ def translate_configuration(  # noqa: PLR0913
             "efficacy_method": EFFICACY_METHODS[p["rf_efficacy_apply"]],
             "climate": efficacy_climate(climate),
             "summation": _summation(SUMMATION),
+            "total_agents": _total_agents(p),
         },
         "ClimateUDEB": climate,
     }

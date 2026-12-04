@@ -128,6 +128,16 @@ def test_parameters():
     assert keys <= {*magicc7.AR6_KEYS, *switches}
 
 
+def test_volcanic_parameters_set_nothing_in_a_run_mode_without_volcanic_forcing():
+    run = full_run.load()
+    spec = magicc7.spec({**structure(run), "rf_total_runmodus": "CO2"})
+    space = magicc7.parameters(spec)
+    for name in ("rf_volcanic_scale", "rf_efficacy_volc"):
+        parameter = space.get(name)
+        assert parameter is not None
+        assert parameter.targets == [], name
+
+
 def test_parameters_reject_a_structure_parameter_in_a_patch():
     run = full_run.load()
     spec = magicc7.spec(structure(run))
@@ -191,7 +201,7 @@ def test_spec_rejects_unknown_keys():
 def test_spec_takes_structure_values_by_name():
     run = full_run.load()
     base = structure(run)
-    values = {"pf_apply": 1, "oceancc_model": "HILDA"}
+    values = {"pf_apply": 1, "oceancc_model": "HILDA", "rf_total_runmodus": "GHG"}
     by_name = magicc7.spec({**base, **values})
     merged = magicc7.spec({**base, "parameters": {**run.parameters, **values}})
     assert_same_spec(by_name, merged)

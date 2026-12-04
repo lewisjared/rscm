@@ -1260,6 +1260,12 @@ class ForcingAggregationParameters(TypedDict, total=False):
 
     Nested lists are added first. Empty adds the agents in order.
     """
+    total_agents: list[str] | None
+    """Agents in the total and the efficacy-adjusted ERF, by ``variable``.
+
+    They keep the order of ``summation``, and the subtotals still count every agent.
+    None includes every agent, as MAGICC7's ``RF_TOTAL_RUNMODUS`` ``ALL`` does.
+    """
     efficacy_method: Literal["none", "unit", "ar6"]
     nh_land_fraction: float
     sh_land_fraction: float

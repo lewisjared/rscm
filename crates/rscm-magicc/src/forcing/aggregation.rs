@@ -188,12 +188,12 @@ impl ForcingAggregation {
             .iter()
             .map(
                 |agent| match (agent.pattern_year, &agent.pattern_variable, variable) {
-                    (Some(year), _, _) => {
-                        fold_terms(&agent.pattern_terms, &|name| at(name, year), &|a, b| {
-                            std::array::from_fn(|i| a[i] + b[i])
-                        })
-                        .unwrap_or(agent.regional_pattern)
-                    }
+                    (Some(year), _, _) => fold_terms(
+                        &agent.pattern_terms,
+                        &|name| Some(at(name, year)),
+                        &|a, b| std::array::from_fn(|i| a[i] + b[i]),
+                    )
+                    .unwrap_or(agent.regional_pattern),
                     (None, Some(name), Some(variable)) => variable(name),
                     _ => agent.regional_pattern,
                 },
@@ -539,17 +539,36 @@ impl ForcingAggregation {
                 (adjusted, agent.category.subtotals(adjusted.0))
             })
             .collect();
-        let add = |(f1, s1): (Forcing, ForcingSubtotals), (f2, s2): (Forcing, ForcingSubtotals)| {
-            (sum([f1, f2].into_iter()), s1 + s2)
-        };
         let p = &self.parameters;
-        let total = if p.summation.is_empty() {
-            per_agent.into_iter().reduce(add)
-        } else {
-            let index = |name: &str| p.agents.iter().position(|a| a.variable == name).unwrap();
-            fold_terms(&p.summation, &|name| per_agent[index(name)], &add)
+        let index = |name: &str| p.agents.iter().position(|a| a.variable == name).unwrap();
+        let fold = |agent: &dyn Fn(&str) -> Option<(Forcing, ForcingSubtotals)>| {
+            let add = |(f1, s1): (Forcing, ForcingSubtotals),
+                       (f2, s2): (Forcing, ForcingSubtotals)| {
+                (sum([f1, f2].into_iter()), s1 + s2)
+            };
+            if p.summation.is_empty() {
+                p.agents
+                    .iter()
+                    .filter_map(|a| agent(&a.variable))
+                    .reduce(add)
+            } else {
+                fold_terms(&p.summation, agent, &add)
+            }
+            .unwrap_or_default()
         };
-        total.unwrap_or_default()
+        let all = fold(&|name| Some(per_agent[index(name)]));
+        match &p.total_agents {
+            None => all,
+            Some(names) => {
+                let (total, _) = fold(&|name| {
+                    names
+                        .iter()
+                        .any(|n| n == name)
+                        .then(|| per_agent[index(name)])
+                });
+                (total, all.1)
+            }
+        }
     }
 }
 
@@ -618,19 +637,20 @@ fn term_names<'a>(terms: &'a [ForcingTerm], out: &mut Vec<&'a str>) {
 
 fn fold_terms<T: Copy>(
     terms: &[ForcingTerm],
-    agent: &dyn Fn(&str) -> T,
+    agent: &dyn Fn(&str) -> Option<T>,
     add: &dyn Fn(T, T) -> T,
 ) -> Option<T> {
     terms
         .iter()
         .filter_map(|term| match term {
-            ForcingTerm::Agent(name) => Some(agent(name)),
+            ForcingTerm::Agent(name) => agent(name),
             ForcingTerm::Sum(nested) => fold_terms(nested, agent, add),
         })
         .reduce(add)
 }
 
-/// Check that `summation`, when given, names every agent exactly once.
+/// Check that `summation`, when given, names every agent exactly once,
+/// and that `total_agents` names only agents.
 fn validate_summation(parameters: &ForcingAggregationParameters) -> RSCMResult<()> {
     fn names<'a>(terms: &'a [ForcingTerm], out: &mut Vec<&'a str>) {
         for term in terms {
@@ -639,6 +659,12 @@ fn validate_summation(parameters: &ForcingAggregationParameters) -> RSCMResult<(
                 ForcingTerm::Sum(nested) => names(nested, out),
             }
         }
+    }
+    let known = |name: &String| parameters.agents.iter().any(|a| &a.variable == name);
+    if let Some(name) = parameters.total_agents.iter().flatten().find(|n| !known(n)) {
+        return Err(RSCMError::Error(format!(
+            "total_agents names no agent {name}"
+        )));
     }
     if parameters.summation.is_empty() {
         return Ok(());
@@ -1277,6 +1303,66 @@ mod tests {
         assert_eq!(scalar(rscm_core::names::ERF_AEROSOLS), -0.5);
         assert_eq!(scalar(rscm_core::names::ERF_ANTHROPOGENIC), 1.75);
         assert_eq!(scalar(ERF), 1.875);
+    }
+
+    #[test]
+    fn total_agents_select_the_total_but_not_the_subtotals() {
+        let categorised = |variable, category| ForcingAgent {
+            category,
+            efficacy: 2.0,
+            ..named(variable, false)
+        };
+        let agents = vec![
+            categorised("co2", ForcingCategory::GreenhouseGas),
+            categorised("aer", ForcingCategory::Aerosol),
+            categorised("solar", ForcingCategory::Natural),
+        ];
+        let items = [
+            scalar_item("co2", [2.0, 2.0]),
+            scalar_item("aer", [-0.5, -0.5]),
+            scalar_item("solar", [0.125, 0.125]),
+        ];
+        let input_state = InputState::build(items.iter().collect(), 2000.0);
+        let solve = |agents: &[ForcingAgent], total_agents: Option<Vec<String>>| {
+            let c = ForcingAggregation::from_parameters(ForcingAggregationParameters {
+                agents: agents.to_vec(),
+                total_agents,
+                ..Default::default()
+            })
+            .unwrap();
+            let output = c.solve(2000.0, 2001.0, &input_state).unwrap();
+            let scalar = |name: &str| match &output[name] {
+                StateValue::Scalar(value) => *value,
+                other => panic!("expected a scalar, got {other:?}"),
+            };
+            let adjusted = match &output[EFFICACY_ADJUSTED_ERF] {
+                StateValue::FourBox(slice) => slice.0,
+                other => panic!("expected four-box forcing, got {other:?}"),
+            };
+            (
+                scalar(ERF),
+                scalar(rscm_core::names::ERF_ANTHROPOGENIC),
+                adjusted,
+            )
+        };
+        let (total, anthropogenic, _) = solve(&agents, None);
+        assert_eq!((total, anthropogenic), (1.625, 1.5));
+
+        // Listed in another order, the selected agents keep the agents' order
+        let selected = solve(&agents, Some(vec!["solar".into(), "co2".into()]));
+        let (_, _, alone) = solve(&[agents[0].clone(), agents[2].clone()], None);
+        assert_eq!(selected, (2.125, 1.5, alone));
+        assert_eq!(solve(&agents, Some(vec![])), (0.0, 1.5, [0.0; 4]));
+    }
+
+    #[test]
+    fn rejects_total_agent_that_is_not_an_agent() {
+        let result = ForcingAggregation::from_parameters(ForcingAggregationParameters {
+            agents: vec![named("a", false)],
+            total_agents: Some(vec!["b".into()]),
+            ..Default::default()
+        });
+        assert!(result.is_err());
     }
 
     fn four_box_item(name: &str, value: FloatValue) -> TimeseriesItem {

@@ -162,11 +162,12 @@ AR6_STRUCTURE_KEYS = (
 but `patches` checks it as one.
 """
 
-_TEXT_KEYS = ("oceancc_model",)
+_TEXT_KEYS = ("oceancc_model", "rf_total_runmodus")
 
 _STRUCTURE_PARAMETERS = frozenset(
     {
         *AR6_STRUCTURE_KEYS,
+        "rf_total_runmodus",
         *(f"{group}_switchfromconc2emis_year" for group in full.CONCENTRATION_UNITS),
     }
 )
@@ -286,7 +287,8 @@ def spec(structure: Mapping[str, Any]) -> MAGICC7Spec:
     with ``time_axis`` required
     and ``natural_emissions`` from `natural_emissions`.
     ``concentration_driven`` chooses [rscm.magicc.concentration_driven][].
-    A key of `AR6_STRUCTURE_KEYS` or a ``<group>_switchfromconc2emis_year``
+    A key of `AR6_STRUCTURE_KEYS`, ``rf_total_runmodus``
+    or a ``<group>_switchfromconc2emis_year``
     replaces that MAGICC7 parameter, as `rscm.run_ensemble` sets a group's values.
 
     Raises `ValueError` for a missing or unknown key,
@@ -587,9 +589,10 @@ def _climate_targets(t: _Targets) -> None:
         t.add(theirs, "ClimateUDEB", ours)
         if ours in copied:
             t.add(theirs, "ForcingAggregation", f"climate/{ours}")
-    t.add("rf_volcanic_scale", "ClimateUDEB", "subannual_forcing/scale")
-    if _efficacies(p):
-        t.add("rf_efficacy_volc", "ClimateUDEB", "subannual_forcing/efficacy")
+    if t.components["ClimateUDEB"].parameters["subannual_forcing"]:
+        t.add("rf_volcanic_scale", "ClimateUDEB", "subannual_forcing/scale")
+        if _efficacies(p):
+            t.add("rf_efficacy_volc", "ClimateUDEB", "subannual_forcing/efficacy")
     if "thermal_expansion" in t.components["ClimateUDEB"].parameters:
         t.add("slr_expansion_scaling", "ClimateUDEB", "thermal_expansion/scaling")
         if not str(p["file_slr_thexp_params"]).strip():

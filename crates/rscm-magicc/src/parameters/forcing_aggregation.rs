@@ -160,6 +160,12 @@ pub struct ForcingAggregationParameters {
     /// Empty sums the agents in order.
     pub summation: Vec<ForcingTerm>,
 
+    /// Agents in the total and the efficacy-adjusted ERF, by `variable`,
+    /// as MAGICC7's `RF_TOTAL_RUNMODUS` selects them. None includes every agent.
+    ///
+    /// They keep the order of `summation`, and the subtotals still count every agent.
+    pub total_agents: Option<Vec<String>>,
+
     /// How efficacies scale each agent's ERF (MAGICC7 `RF_EFFICACY_APPLY`)
     pub efficacy_method: EfficacyMethod,
 
@@ -252,6 +258,7 @@ impl Default for ForcingAggregationParameters {
         Self {
             agents: Vec::new(),
             summation: Vec::new(),
+            total_agents: None,
             efficacy_method: EfficacyMethod::AR6,
             nh_land_fraction: 0.42,
             sh_land_fraction: 0.21,
