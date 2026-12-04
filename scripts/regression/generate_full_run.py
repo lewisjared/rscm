@@ -37,6 +37,7 @@ import gzip
 import json
 import shutil
 import sys
+from dataclasses import replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 
@@ -316,15 +317,17 @@ def _translate(time_axis, emissions, parameters) -> None:
         parameters=parameters,
         convention=Convention.MAGICC7,
     )
-    full.translate_inputs(translation, emissions)
+    # The translation holds a plain copy, so record what the inputs read from it too.
+    recorded = _Recorder(translation.parameters, used=parameters.used)
+    full.translate_inputs(replace(translation, parameters=recorded), emissions)
 
 
 class _Recorder(dict):
     """A configuration that records the keys read from it."""
 
-    def __init__(self, *args, **kwargs) -> None:
+    def __init__(self, *args, used: set[str] | None = None, **kwargs) -> None:
         super().__init__(*args, **kwargs)
-        self.used: set[str] = set()
+        self.used: set[str] = set() if used is None else used
 
     def __getitem__(self, key: str):
         self.used.add(key)
@@ -370,7 +373,8 @@ def write_defaults() -> None:
         for flag in ("ndep_from_emis", "prognostic_nfix", "cn_initial_values"):
             recorder[f"ncycle_apply_{flag}"] = ncycle_apply
         _translate(time_axis, emissions, recorder)
-    # Keys read only with fixed-factor aerosol scaling or per-hemisphere upwelling
+    # Keys read only with fixed-factor aerosol scaling, per-hemisphere upwelling
+    # or IPCCTAR greenhouse gas forcing
     switched = {k: 2 for k in config if k.startswith("rf_") and k.endswith("_apply")}
     switched = {
         k: v
@@ -379,10 +383,17 @@ def write_defaults() -> None:
     }
     # A plain dict, since copying a ChainMap would read every key
     switched_recorder = _Recorder(
-        {**config, **switched, "core_upwell_thresh_oneglobal": 0, "out_sealevel": 1}
+        {
+            **config,
+            **switched,
+            "core_upwell_thresh_oneglobal": 0,
+            "out_sealevel": 1,
+            "core_co2ch4n2o_rfmethod": "IPCCTAR",
+        }
     )
     _translate(time_axis, emissions, switched_recorder)
     used = recorder.used | switched_recorder.used
+    assert used < config.keys(), "a copy of the configuration recorded every key"
     parameters = {key: config[key] for key in sorted(used)}
     with open(PACKAGE_DATA / "defaults.json", "w") as f:
         json.dump(
