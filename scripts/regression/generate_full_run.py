@@ -141,7 +141,7 @@ SEALEVEL_VARIABLES = (
 )
 
 # Diagnostics that MAGICC7 writes only when asked.
-DIAGNOSTICS = ["DAT_N2O_TAUTOT", "DAT_PCO2S_CONC"]
+DIAGNOSTICS = ["DAT_N2O_TAUTOT", "DAT_PCO2S_CONC", "DAT_CH4_INVERSE_EMMS"]
 
 # MAGICC7's own default: concentrations prescribed until 2015, and permafrost on.
 DEFAULT_SWITCHES = make_config(
@@ -157,6 +157,7 @@ DEFAULT_VARIABLES = (
     "Effective Radiative Forcing|Volcanic",
     "N2O_TAUTOT",
     "PCO2S_CONC",
+    "CH4_INVERSE_EMMS",
 )
 
 # Variables kept from each variant.
@@ -179,7 +180,6 @@ CONCENTRATIONS = make_config(
     out_dynamic_vars=[
         "DAT_CO2_AIR2LAND_FLUX",
         "DAT_CO2_AIR2OCEAN_FLUX",
-        "DAT_CH4_INVERSE_EMMS",
         *DIAGNOSTICS,
     ],
 )
@@ -189,7 +189,6 @@ CONCENTRATIONS_VARIABLES = (
     *DEFAULT_VARIABLES,
     "Net Atmosphere to Land Flux|CO2",
     "Net Atmosphere to Ocean Flux|CO2",
-    "CH4_INVERSE_EMMS",
 )
 
 # The default run beyond 500 years, longer than any cap on the ocean flux history.

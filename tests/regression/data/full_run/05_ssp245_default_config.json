@@ -4,6 +4,7 @@
   "core_climatesensitivity": 3.0,
   "out_dynamic_vars": [
     "DAT_N2O_TAUTOT",
-    "DAT_PCO2S_CONC"
+    "DAT_PCO2S_CONC",
+    "DAT_CH4_INVERSE_EMMS"
   ]
 }

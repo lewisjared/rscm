@@ -444,7 +444,14 @@ def test_default_run():
 
 
 def _assert_diagnostics(model, run):
-    """The N2O lifetime and ocean surface pCO2, which MAGICC7 writes only when asked."""
+    """The N2O lifetime, CH4 inverse emissions and ocean surface pCO2.
+
+    MAGICC7 writes them only when asked.
+    """
+    full_run.assert_close(
+        full_run.output(model, "Inverse Emissions|CH4")[:-1],
+        run.series("CH4_INVERSE_EMMS")[:-1],
+    )
     full_run.assert_close(
         full_run.output(model, "Lifetime|N2O")[:-1], run.series("N2O_TAUTOT")[:-1]
     )
@@ -484,10 +491,6 @@ def test_concentration_driven_run():
     # MAGICC7 labels the ocean flux by the end of its year
     ocean = "Net Atmosphere to Ocean Flux|CO2"
     full_run.assert_close(full_run.output(model, ocean)[:-1], run.series(ocean)[1:])
-    full_run.assert_close(
-        full_run.output(model, "Inverse Emissions|CH4")[:-1],
-        run.series("CH4_INVERSE_EMMS")[:-1],
-    )
     _assert_diagnostics(model, run)
 
 
