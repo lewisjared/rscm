@@ -388,7 +388,7 @@ The area factors make `MAGICC7 Ocean Heat Content` 12% to 19% lower than `Ocean 
 
 `Heat Uptake` is the energy imbalance at the end of the step, the forcing less the climate feedback.
 `MAGICC7 Heat Uptake` is the change in `MAGICC7 Ocean Heat Content` over the step
-plus the change in ground heat content, each divided by $k$.
+plus the change in ground heat content, each divided by $k$ and by the duration it spans.
 The ground heat content is $\sum_h T_{g,h}\, f_{l,h}\, C\, d_{eff}\, k$ with $f_{l,h}$ of the globe.
 MAGICC7 differences the ground heat backwards, so the step adds the ground heat change of the previous step.
 It is an average over the step, stored at the step's start as MAGICC7 labels it.

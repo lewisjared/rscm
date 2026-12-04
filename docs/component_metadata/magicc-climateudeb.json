@@ -47,7 +47,7 @@
       "name": "MAGICC7 Heat Uptake",
       "unit": "W/m^2",
       "grid": "scalar",
-      "description": "Change in MAGICC7's ocean heat content over the step, plus the ground heat change over the previous step"
+      "description": "Change in MAGICC7's ocean heat content over the step, plus the ground heat change over the previous step, each per year"
     },
     {
       "rust_name": "sst",

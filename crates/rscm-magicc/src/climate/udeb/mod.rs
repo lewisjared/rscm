@@ -106,7 +106,7 @@ use serde::{Deserialize, Serialize};
     heat_uptake { name = "Heat Uptake", unit = "W/m^2", description = "Global heat uptake at the end of the step, the ERF less the climate feedback" },
     ocean_heat_content { name = "Ocean Heat Content", unit = "J", description = "Global ocean heat content anomaly at the end of the step" },
     magicc7_ocean_heat_content { name = "MAGICC7 Ocean Heat Content", unit = "J", description = "Ocean heat content anomaly at the end of the step as MAGICC7 sums it, with area factors and the heat in polar sinking water" },
-    magicc7_heat_uptake { name = "MAGICC7 Heat Uptake", unit = "W/m^2", timeseries_type = "average", description = "Change in MAGICC7's ocean heat content over the step, plus the ground heat change over the previous step" },
+    magicc7_heat_uptake { name = "MAGICC7 Heat Uptake", unit = "W/m^2", timeseries_type = "average", description = "Change in MAGICC7's ocean heat content over the step, plus the ground heat change over the previous step, each per year" },
     sst { name = "Sea Surface Temperature", unit = "K", description = "Mean of the two hemispheres' mixed-layer temperature change at the end of the step" },
     ecs { name = "Equilibrium Climate Sensitivity", unit = "K", description = "Equilibrium climate sensitivity used in the step, which can vary with cumulative warming and ERF" },
 )]
@@ -713,6 +713,7 @@ impl ClimateUDEB {
         }
 
         let start_ground_heat = self.magicc7_ground_heat_content(state);
+        let previous_dt_year = state.dt_history.last().copied();
         let dt_year = t_next - t_current;
         let dt_sub = dt_year / self.parameters.steps_per_year as FloatValue;
 
@@ -943,9 +944,14 @@ impl ClimateUDEB {
         let magicc7_ocean_heat_content =
             self.magicc7_ocean_heat_content(state, [t_air_nho, t_air_sho]);
         // MAGICC7 differences the ground heat backwards and the ocean heat forwards.
+        let ground_heat_change = match previous_dt_year {
+            Some(dt) => (start_ground_heat - state.magicc7_ground_heat_content) / dt,
+            None => 0.0,
+        };
         let magicc7_heat_uptake = (magicc7_ocean_heat_content - state.magicc7_ocean_heat_content)
+            / dt_year
             / WATT_YEAR_PER_M2_TO_1E22_J
-            + (start_ground_heat - state.magicc7_ground_heat_content) / WATT_YEAR_PER_M2_TO_1E22_J;
+            + ground_heat_change / WATT_YEAR_PER_M2_TO_1E22_J;
         state.magicc7_ocean_heat_content = magicc7_ocean_heat_content;
         state.magicc7_ground_heat_content = start_ground_heat;
 
@@ -1443,22 +1449,27 @@ mod tests {
         let items = yearly_items([1.0, 2.0, 3.0, 4.0]);
         let mut state = component.initial_state();
         let mut uptake = vec![];
-        for year in [2000.0, 2001.0] {
+        // Uneven steps, so each difference is divided by the duration it spans
+        let mut previous_dt = None;
+        for (start, end) in [(2000.0, 2002.0), (2002.0, 2003.0)] {
             let start_ground = component.magicc7_ground_heat_content(&state);
             let previous_ground = state.magicc7_ground_heat_content;
             let start_ocean = state.magicc7_ocean_heat_content;
-            let input_state = InputState::build(items.iter().collect(), year);
+            let input_state = InputState::build(items.iter().collect(), start);
             let out = component
-                .solve_with_state(year, year + 1.0, &input_state, &mut state)
+                .solve_with_state(start, end, &input_state, &mut state)
                 .unwrap();
             let StateValue::Scalar(value) = out["MAGICC7 Heat Uptake"] else {
                 panic!("expected scalar");
             };
+            let ground = previous_dt.map_or(0.0, |dt| (start_ground - previous_ground) / dt);
             let expected = (state.magicc7_ocean_heat_content - start_ocean)
+                / (end - start)
                 / WATT_YEAR_PER_M2_TO_1E22_J
-                + (start_ground - previous_ground) / WATT_YEAR_PER_M2_TO_1E22_J;
+                + ground / WATT_YEAR_PER_M2_TO_1E22_J;
             assert_eq!(value, expected);
-            uptake.push(start_ground - previous_ground);
+            uptake.push(ground);
+            previous_dt = Some(end - start);
         }
         assert_eq!(uptake[0], 0.0);
         assert!(uptake[1] > 0.0, "{uptake:?}");
