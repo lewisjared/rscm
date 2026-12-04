@@ -30,6 +30,8 @@ climate models.
 - [run_ensemble][rscm.core.run_ensemble] runs every scenario and patch of a template
   in parallel into an [EnsembleOutput][] of the named outputs.
 - [ThreadPool][] keeps one set of threads for many of those calls.
+- [Cancellation][] stops a [run_ensemble][rscm.core.run_ensemble] call
+  from another thread.
 
 **Time series**
 
@@ -94,6 +96,7 @@ rscm.component : Base class for Python components
 """
 
 from rscm._lib.core import (
+    Cancellation,
     EnsembleOutput,
     FourBoxTimeseries,
     GridType,
@@ -145,6 +148,7 @@ from rscm._lib.core.state import (
 
 __all__ = [
     # Core types
+    "Cancellation",
     "EnsembleOutput",
     "FourBoxGrid",
     "FourBoxRegion",

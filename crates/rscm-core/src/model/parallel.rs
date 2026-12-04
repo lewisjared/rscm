@@ -9,7 +9,22 @@ use crate::errors::{RSCMError, RSCMResult};
 use crate::model::{Model, ModelBuilder};
 use rayon::prelude::*;
 use std::borrow::{Borrow, BorrowMut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+
+/// A flag that stops runs between steps once set, such as when the user presses Ctrl-C.
+#[derive(Debug, Default)]
+pub struct Cancel(AtomicBool);
+
+impl Cancel {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
 
 /// A thread pool that runs models, built once and reused across calls.
 ///
@@ -71,13 +86,17 @@ where
 /// Run every model to completion, returning each run's result in input order.
 ///
 /// A failed model does not stop the others.
+/// Once `cancel` is set, each model stops at its next step with [`RSCMError::Cancelled`].
 /// As with `Model::try_run`, discard a model whose run failed.
-pub fn run_models<M>(models: &mut [M]) -> Vec<RSCMResult<()>>
+pub fn run_models<M>(models: &mut [M], cancel: Option<&Cancel>) -> Vec<RSCMResult<()>>
 where
     M: BorrowMut<Model> + Send,
 {
     models
         .par_iter_mut()
-        .map(|m| m.borrow_mut().try_run())
+        .map(|m| {
+            m.borrow_mut()
+                .try_run_or_stop(None, || cancel.is_some_and(Cancel::is_cancelled))
+        })
         .collect()
 }

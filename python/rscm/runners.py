@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 import rscm
-from rscm.core import ParameterKind, Patch, PrescribedLayout, ThreadPool
+from rscm.core import Cancellation, ParameterKind, Patch, PrescribedLayout, ThreadPool
 from rscm.core import run_ensemble as _run_ensemble
 from rscm.interop import _xarray
 from rscm.spec import collection
@@ -286,12 +286,19 @@ def run_ensemble(  # noqa: PLR0913
             kept,
             pool=pool,
             share_history=share_history,
+            cancel=cancel,
         )
         return rows, columns, out
 
+    # Ctrl-C reaches only this thread, so it stops the groups through `cancel`.
+    cancel = Cancellation()
     # Every group's runs share the pool, so one group's tail does not leave it idle.
     with ThreadPoolExecutor(len(prepared)) as executor:
-        runs = list(executor.map(run, prepared, wanted))
+        try:
+            runs = list(executor.map(run, prepared, wanted))
+        except BaseException:
+            cancel.cancel()
+            raise
 
     time = runs[0][2].time
     values = np.full((len(names), n, len(outputs), len(time)), np.nan)

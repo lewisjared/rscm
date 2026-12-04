@@ -1,13 +1,14 @@
 use std::collections::HashMap;
 
 use numpy::{PyArray1, PyArray4, PyUntypedArrayMethods};
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
 use crate::errors::RSCMError;
 use crate::model::{
-    run_members, EnsembleOptions, Members, Patch, PrescribedLayout, Scenario, Template,
+    run_members, Cancel, EnsembleOptions, Members, Patch, PrescribedLayout, Scenario, Template,
 };
+use crate::python::interrupt::{detach_interruptible, PyCancellation};
 use crate::python::model::{to_component, warn_all, PyModel, PyRecord};
 use crate::python::parameter_space::PyPatchTable;
 use crate::python::pool::{resolve_pool, PyThreadPool};
@@ -252,7 +253,7 @@ pub enum EnsemblePatches<'py> {
 #[pyfunction]
 #[pyo3(
     name = "run_ensemble",
-    signature = (template, scenarios, patches, outputs, *, n_threads = None, pool = None, share_history = false)
+    signature = (template, scenarios, patches, outputs, *, n_threads = None, pool = None, share_history = false, cancel = None)
 )]
 pub fn py_run_ensemble(
     py: Python<'_>,
@@ -263,6 +264,7 @@ pub fn py_run_ensemble(
     n_threads: Option<usize>,
     pool: Option<PyRef<'_, PyThreadPool>>,
     share_history: bool,
+    cancel: Option<Py<PyCancellation>>,
 ) -> PyResult<PyEnsembleOutput> {
     let pool = resolve_pool(n_threads, pool.as_deref())?;
     let scenarios: Vec<Scenario> = scenarios.iter().map(|s| s.0.clone()).collect();
@@ -274,11 +276,18 @@ pub fn py_run_ensemble(
     let members = table
         .as_ref()
         .map_or(Members::Patches(&patches), PyPatchTable::members);
-    let options = EnsembleOptions {
-        share_history,
-        ..Default::default()
-    };
-    let output = py.detach(|| run_members(template, &scenarios, members, &outputs, &pool, options));
+    let cancel = cancel.as_ref().map(|c| c.get().flag());
+    let output = detach_interruptible(py, cancel, |cancel| {
+        let options = EnsembleOptions {
+            share_history,
+            cancel,
+            ..Default::default()
+        };
+        run_members(template, &scenarios, members, &outputs, &pool, options)
+    })?;
+    if cancel.is_some_and(Cancel::is_cancelled) {
+        return Err(PyRuntimeError::new_err("run_ensemble was cancelled"));
+    }
     let output = output.map_err(|e| PyValueError::new_err(e.to_string()))?;
     let mut failed = output.errors;
     if let Some(i) = failed

@@ -2,8 +2,9 @@
 
 use super::aggregate_execution::FailingForcing;
 use super::basic::get_emissions;
+use crate::errors::RSCMError;
 use crate::example_components::{TestComponent, TestComponentParameters};
-use crate::model::{build_models, run_models, Model, ModelBuilder, Pool};
+use crate::model::{build_models, run_models, Cancel, Model, ModelBuilder, Pool};
 use crate::schema::VariableSchema;
 use crate::timeseries::{FloatValue, TimeAxis};
 use numpy::array;
@@ -44,7 +45,7 @@ fn parallel_runs_match_serial_runs() {
         .into_iter()
         .map(Result::unwrap)
         .collect();
-    assert!(run_models(&mut models).iter().all(Result::is_ok));
+    assert!(run_models(&mut models, None).iter().all(Result::is_ok));
 
     for (builder, model) in builders.iter().zip(&models) {
         let mut serial = builder.build().unwrap();
@@ -67,7 +68,7 @@ fn a_failed_run_leaves_the_others_finished() {
     ];
     let mut refs: Vec<&mut Model> = models.iter_mut().collect();
 
-    let results = run_models(&mut refs);
+    let results = run_models(&mut refs, None);
 
     assert!(results[0].is_ok() && results[2].is_ok());
     assert!(results[1]
@@ -125,4 +126,35 @@ fn a_pool_needs_at_least_one_thread() {
         .unwrap_err()
         .to_string()
         .contains("at least 1"));
+}
+
+#[test]
+fn a_cancelled_run_stops_every_model_before_its_next_step() {
+    let mut models = [builder(0.5).build().unwrap(), builder(0.7).build().unwrap()];
+    let cancel = Cancel::default();
+    cancel.cancel();
+
+    let results = run_models(&mut models, Some(&cancel));
+
+    assert!(results
+        .iter()
+        .all(|r| matches!(r, Err(RSCMError::Cancelled))));
+    assert!(models.iter().all(|m| m.current_time() == 2020.0));
+}
+
+#[test]
+fn a_stopped_model_carries_on_to_the_same_values() {
+    let mut stopped = builder(0.5).build().unwrap();
+    let mut steps = 0;
+    let result = stopped.try_run_or_stop(None, || {
+        steps += 1;
+        steps > 4
+    });
+    assert!(matches!(result, Err(RSCMError::Cancelled)));
+    assert_eq!(stopped.current_time(), 2024.0);
+
+    stopped.try_run().unwrap();
+    let mut whole = builder(0.5).build().unwrap();
+    whole.run();
+    assert_eq!(concentration_bits(&stopped), concentration_bits(&whole));
 }
