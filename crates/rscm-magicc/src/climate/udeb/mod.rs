@@ -74,7 +74,7 @@ use crate::climate::sea_level::thermal_expansion_increment;
 use crate::climate::state::{ClimateUDEBState, OceanAreaFactors};
 use crate::parameters::{
     ClimateUDEBParameters, EfficacyMethod, SubannualForcing, CP_SEAWATER, RHO_SEAWATER,
-    SECONDS_PER_YEAR,
+    SECONDS_PER_YEAR, WATT_YEAR_PER_M2_TO_1E22_J,
 };
 use rscm_core::component::{
     check_state_len, downcast_state, Component, ComponentState, GridType, InputState, OutputBuffer,
@@ -105,6 +105,8 @@ use serde::{Deserialize, Serialize};
 #[outputs(
     heat_uptake { name = "Heat Uptake", unit = "W/m^2", description = "Global heat uptake at the end of the step, the ERF less the climate feedback" },
     ocean_heat_content { name = "Ocean Heat Content", unit = "J", description = "Global ocean heat content anomaly at the end of the step" },
+    magicc7_ocean_heat_content { name = "MAGICC7 Ocean Heat Content", unit = "J", description = "Ocean heat content anomaly at the end of the step as MAGICC7 sums it, with area factors and the heat in polar sinking water" },
+    magicc7_heat_uptake { name = "MAGICC7 Heat Uptake", unit = "W/m^2", timeseries_type = "average", description = "Change in MAGICC7's ocean heat content over the step, plus the ground heat change over the previous step" },
     sst { name = "Sea Surface Temperature", unit = "K", description = "Mean of the two hemispheres' mixed-layer temperature change at the end of the step" },
     ecs { name = "Equilibrium Climate Sensitivity", unit = "K", description = "Equilibrium climate sensitivity used in the step, which can vary with cumulative warming and ERF" },
 )]
@@ -122,6 +124,10 @@ pub struct ClimateUDEB {
     /// Pre-computed ocean area factors for depth-dependent basin narrowing.
     #[serde(skip)]
     area_factors: OceanAreaFactors,
+
+    /// Mean relative ocean area of each layer, per hemisphere.
+    #[serde(skip)]
+    layer_areas: [Vec<FloatValue>; 2],
 
     /// Diffusivity change per kelvin of top to bottom temperature difference at each layer boundary.
     #[serde(skip)]
@@ -311,12 +317,18 @@ impl ClimateUDEB {
         };
 
         let kappa_slopes = parameters.kappa_slopes();
+        let layer_areas = [0, 1].map(|hemi| {
+            (0..parameters.n_layers)
+                .map(|l| parameters.ocean_layer_area(hemi, l))
+                .collect()
+        });
 
         Ok(Self {
             parameters: parameters.clone(),
             lambda_ocean,
             lambda_land,
             area_factors,
+            layer_areas,
             kappa_slopes,
             matrix_inverse,
             co2_internal_efficacy,
@@ -700,6 +712,7 @@ impl ClimateUDEB {
             state.ground_temperatures[1] = state.land_temperatures[1];
         }
 
+        let start_ground_heat = self.magicc7_ground_heat_content(state);
         let dt_year = t_next - t_current;
         let dt_sub = dt_year / self.parameters.steps_per_year as FloatValue;
 
@@ -927,6 +940,14 @@ impl ClimateUDEB {
             lam.lambda_land,
         );
         let ocean_heat_content = self.calculate_ocean_heat_content(state);
+        let magicc7_ocean_heat_content =
+            self.magicc7_ocean_heat_content(state, [t_air_nho, t_air_sho]);
+        // MAGICC7 differences the ground heat backwards and the ocean heat forwards.
+        let magicc7_heat_uptake = (magicc7_ocean_heat_content - state.magicc7_ocean_heat_content)
+            / WATT_YEAR_PER_M2_TO_1E22_J
+            + (start_ground_heat - state.magicc7_ground_heat_content) / WATT_YEAR_PER_M2_TO_1E22_J;
+        state.magicc7_ocean_heat_content = magicc7_ocean_heat_content;
+        state.magicc7_ground_heat_content = start_ground_heat;
 
         // SST is the mean of the two ocean box temperatures
         let sst = (sst_nh + sst_sh) / 2.0;
@@ -935,6 +956,8 @@ impl ClimateUDEB {
             surface_temperature,
             heat_uptake,
             ocean_heat_content,
+            magicc7_ocean_heat_content: magicc7_ocean_heat_content * 1e22,
+            magicc7_heat_uptake,
             sst,
             ecs: adjusted_ecs,
         }
@@ -1396,6 +1419,52 @@ mod tests {
     }
 
     #[test]
+    fn magicc7_heat_content_matches_rscm_for_a_cylindrical_ocean() {
+        let component = ClimateUDEB::from_parameters(ClimateUDEBParameters {
+            depth_dependent_area: 0.0,
+            polar_sinking_ratio: 0.0,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut state = default_state(&component);
+        for hemisphere in &mut state.ocean_temperatures {
+            for (l, t) in hemisphere.iter_mut().enumerate() {
+                *t = 1.0 / (l + 1) as FloatValue;
+            }
+        }
+        let rscm = component.calculate_ocean_heat_content(&state);
+        let magicc7 = component.magicc7_ocean_heat_content(&state, [1.0, 1.0]) * 1e22;
+        assert!((magicc7 / rscm - 1.0).abs() < 1e-12, "{magicc7} {rscm}");
+    }
+
+    #[test]
+    fn magicc7_heat_uptake_adds_previous_ground_heat_change() {
+        let component = default_component();
+        let items = yearly_items([1.0, 2.0, 3.0, 4.0]);
+        let mut state = component.initial_state();
+        let mut uptake = vec![];
+        for year in [2000.0, 2001.0] {
+            let start_ground = component.magicc7_ground_heat_content(&state);
+            let previous_ground = state.magicc7_ground_heat_content;
+            let start_ocean = state.magicc7_ocean_heat_content;
+            let input_state = InputState::build(items.iter().collect(), year);
+            let out = component
+                .solve_with_state(year, year + 1.0, &input_state, &mut state)
+                .unwrap();
+            let StateValue::Scalar(value) = out["MAGICC7 Heat Uptake"] else {
+                panic!("expected scalar");
+            };
+            let expected = (state.magicc7_ocean_heat_content - start_ocean)
+                / WATT_YEAR_PER_M2_TO_1E22_J
+                + (start_ground - previous_ground) / WATT_YEAR_PER_M2_TO_1E22_J;
+            assert_eq!(value, expected);
+            uptake.push(start_ground - previous_ground);
+        }
+        assert_eq!(uptake[0], 0.0);
+        assert!(uptake[1] > 0.0, "{uptake:?}");
+    }
+
+    #[test]
     fn test_land_temperature_higher_than_ocean() {
         let component = default_component();
 
@@ -1450,13 +1519,15 @@ mod tests {
         let component = default_component();
         let defs = component.definitions();
 
-        assert_eq!(defs.len(), 6);
+        assert_eq!(defs.len(), 8);
 
         let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
         assert!(names.contains(&"Effective Radiative Forcing"));
         assert!(names.contains(&"Surface Air Temperature Change"));
         assert!(names.contains(&"Heat Uptake"));
         assert!(names.contains(&"Ocean Heat Content"));
+        assert!(names.contains(&"MAGICC7 Heat Uptake"));
+        assert!(names.contains(&"MAGICC7 Ocean Heat Content"));
         assert!(names.contains(&"Sea Surface Temperature"));
         assert!(names.contains(&EQUILIBRIUM_CLIMATE_SENSITIVITY));
     }

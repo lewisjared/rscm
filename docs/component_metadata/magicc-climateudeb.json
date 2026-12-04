@@ -36,6 +36,20 @@
       "description": "Global ocean heat content anomaly at the end of the step"
     },
     {
+      "rust_name": "magicc7_ocean_heat_content",
+      "name": "MAGICC7 Ocean Heat Content",
+      "unit": "J",
+      "grid": "scalar",
+      "description": "Ocean heat content anomaly at the end of the step as MAGICC7 sums it, with area factors and the heat in polar sinking water"
+    },
+    {
+      "rust_name": "magicc7_heat_uptake",
+      "name": "MAGICC7 Heat Uptake",
+      "unit": "W/m^2",
+      "grid": "scalar",
+      "description": "Change in MAGICC7's ocean heat content over the step, plus the ground heat change over the previous step"
+    },
+    {
       "rust_name": "sst",
       "name": "Sea Surface Temperature",
       "unit": "K",

@@ -7,7 +7,10 @@
 use super::{heat_capacity_per_metre, ClimateUDEB};
 use crate::bounds::Bounded;
 use crate::climate::state::ClimateUDEBState;
-use crate::parameters::{CP_SEAWATER, DIFFUSIVITY_CM2S_TO_M2YR, EARTH_SURFACE_AREA, RHO_SEAWATER};
+use crate::parameters::{
+    CP_SEAWATER, DIFFUSIVITY_CM2S_TO_M2YR, EARTH_SURFACE_AREA, RHO_SEAWATER,
+    WATT_YEAR_PER_M2_TO_1E22_J,
+};
 use rscm_core::state::FourBoxSlice;
 use rscm_core::timeseries::FloatValue;
 use rscm_core::utils::linear_algebra::thomas_solve_inplace;
@@ -260,5 +263,77 @@ impl ClimateUDEB {
         }
 
         total_heat
+    }
+
+    /// MAGICC7's ocean heat content anomaly over the whole column (1e22 J).
+    ///
+    /// Weights each layer's area-weighted mean warming by the mean area of its two hemispheres,
+    /// and adds the heat that the polar sinking water carries out of the mixed layer.
+    /// `ocean_air_temperatures` are the air temperatures of the two ocean boxes.
+    pub(super) fn magicc7_ocean_heat_content(
+        &self,
+        state: &ClimateUDEBState,
+        ocean_air_temperatures: [FloatValue; 2],
+    ) -> FloatValue {
+        let p = &self.parameters;
+        let [nh_ocean, _, sh_ocean, _] = *p.grid().weights();
+        let ocean = [nh_ocean, sh_ocean];
+        let ocean_sum = nh_ocean + sh_ocean;
+        let c = heat_capacity_per_metre();
+        let dz = p.layer_thickness;
+        let temperatures = &state.ocean_temperatures;
+
+        // MAGICC7 caps the column at 5000 m below the mixed layer.
+        let depth = ((p.n_layers - 1) as FloatValue * dz).min(5000.0);
+        let mut n_layers = p.n_layers.min(((depth + 0.01) / dz) as usize + 1);
+        let mut last_fraction = (depth - (n_layers - 1) as FloatValue * dz) / dz;
+        if last_fraction > 0.0 {
+            n_layers = p.n_layers.min(n_layers + 1);
+        } else if last_fraction == 0.0 {
+            last_fraction = 1.0;
+        }
+
+        let sinking: [FloatValue; 2] = std::array::from_fn(|hemi| {
+            p.ocean_area_at_depth(hemi, p.mixed_layer_depth)
+                * state.upwelling_rates[hemi]
+                * ocean_air_temperatures[hemi]
+                * p.polar_sinking_ratio
+                * c
+                * ocean[hemi]
+                * WATT_YEAR_PER_M2_TO_1E22_J
+        });
+
+        let mut heat = 0.0;
+        for l in 0..n_layers {
+            let fraction = if l == n_layers - 1 {
+                last_fraction
+            } else {
+                1.0
+            };
+            let thickness = if l == 0 { p.mixed_layer_depth } else { dz };
+            let [area_nh, area_sh] = [self.layer_areas[0][l], self.layer_areas[1][l]];
+            let (w_nh, w_sh) = (nh_ocean * area_nh, sh_ocean * area_sh);
+            let warming = (w_nh * temperatures[0][l] + w_sh * temperatures[1][l]) / (w_nh + w_sh);
+            heat += fraction
+                * thickness
+                * warming
+                * c
+                * ocean_sum
+                * WATT_YEAR_PER_M2_TO_1E22_J
+                * (area_nh + area_sh)
+                / 2.0;
+            if l == 0 {
+                heat += fraction * (sinking[0] + sinking[1]);
+            }
+        }
+        heat
+    }
+
+    /// MAGICC7's ground heat content anomaly (1e22 J).
+    pub(super) fn magicc7_ground_heat_content(&self, state: &ClimateUDEBState) -> FloatValue {
+        let [_, nh_land, _, sh_land] = *self.parameters.grid().weights();
+        let c = heat_capacity_per_metre() * self.parameters.land_heat_capacity_effective_thickness;
+        state.ground_temperatures[0] * nh_land * c * WATT_YEAR_PER_M2_TO_1E22_J
+            + state.ground_temperatures[1] * sh_land * c * WATT_YEAR_PER_M2_TO_1E22_J
     }
 }
