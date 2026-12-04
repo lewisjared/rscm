@@ -182,6 +182,8 @@ temperature = result.to_xarray().sel(variable="Surface Air Temperature Change")
 and a `unit` coordinate on `variable`.
 A four-box output, such as surface air temperature change, is its global mean.
 A member that fails holds NaN, and `result.errors` names its scenario, member and error.
+`result.rscm_version` and `result.adapter` record what produced the run,
+here `"rscm.magicc.magicc7"`, and the `DataArray` carries both as attrs.
 
 `run_ensemble` sorts the columns by the parameters of `magicc7.parameters(magicc7.spec(structure))`:
 

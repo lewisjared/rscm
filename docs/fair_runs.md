@@ -121,6 +121,7 @@ result.temperature.sel(layer=0, scenario="historical")
 
 Configurations that differ only in fair-calibrate's columns share one model,
 compiled once and run through `rscm.run_ensemble` on `n_threads` threads, or one per core.
+The dataset's attrs record the `rscm_version` and the `adapter`, `"rscm.fair.adapter"`.
 It needs xarray, from the `fair` extra (`pip install 'rscm[fair]'`).
 
 `rscm.run_ensemble` runs the rows of fair-calibrate's posterior CSV instead, for results in another layout.
@@ -142,6 +143,8 @@ result.to_xarray().sel(scenario="historical", variable="Surface Air Temperature 
 `to_xarray()` returns a `DataArray` with `scenario`, `member`, `variable` and `time` dimensions,
 with the table's index as the members and a `unit` coordinate on `variable`.
 A member that fails holds NaN, and `result.errors` names its scenario, member and error.
+`result.rscm_version` and `result.adapter` record what produced the run,
+here `"rscm.fair.adapter"`, and the `DataArray` carries both as attrs.
 `rscm.run_one(adapter, structure, inputs, time_axis, parameters=table.loc[1939].to_dict())`
 runs one row and returns its model.
 

@@ -265,6 +265,7 @@ def run_ensemble(
     `forcing_sum`, `airborne_emissions`, `cumulative_emissions`,
     `ocean_heat_content_change` and `toa_imbalance`,
     with NaN where a species has no value, as in FaIR.
+    Its attrs are those of `rscm.EnsembleResult.attrs`.
     It needs xarray, which the `fair` extra installs.
     """
     try:
@@ -378,5 +379,7 @@ def run_ensemble(
         _fill(data, group, result, scenarios, timestep)
 
     return xr.Dataset(
-        {name: (dims[name], array) for name, array in data.items()}, coords=coords
+        {name: (dims[name], array) for name, array in data.items()},
+        coords=coords,
+        attrs=runs[0][1].attrs,
     )
