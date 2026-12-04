@@ -102,6 +102,14 @@ pub struct ClimateUDEBState {
     /// Cumulative sea level rise from thermal expansion (mm).
     #[serde(default)]
     pub thermal_expansion: FloatValue,
+
+    /// MAGICC7's ocean heat content at the start of the step (1e22 J).
+    #[serde(default)]
+    pub magicc7_ocean_heat_content: FloatValue,
+
+    /// MAGICC7's ground heat content at the start of the previous step (1e22 J).
+    #[serde(default)]
+    pub magicc7_ground_heat_content: FloatValue,
 }
 
 fn default_initial_polar_sinking_temperature() -> FloatValue {
@@ -160,6 +168,8 @@ impl ClimateUDEBState {
             initial_polar_sinking_temperature: t_polar,
             initial_mixed_layer_temperature: t_mix,
             thermal_expansion: 0.0,
+            magicc7_ocean_heat_content: 0.0,
+            magicc7_ground_heat_content: 0.0,
         }
     }
 }

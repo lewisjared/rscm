@@ -475,7 +475,7 @@ so `tests/regression/full_run.py` relaxes the check to a relative 1e-9 and an ab
 The cases are:
 
 - MAGICC7's default run, which prescribes concentrations until 2015 and includes permafrost.
-  This case also checks every halocarbon concentration.
+  This case also checks every halocarbon concentration and the MAGICC7 heat content and heat uptake.
 - The emissions-driven run with every switch year at 1750, with and without permafrost.
 - The emissions-driven run with nitrogen limitation and deposition from emissions.
   Its nitrogen pool, limitation factor and NPP agree within a relative 1e-7,
@@ -484,8 +484,8 @@ The cases are:
   each changing one climate, efficacy, method or ocean carbon switch.
   `VARIANTS` in `tests/regression/full_run.py` lists them.
 - The concentration-driven run, with every switch year after the run and permafrost.
-  This case also checks every halocarbon concentration, the land and ocean CO2 fluxes
-  and the inverse CH4 emissions.
+  This case also checks every halocarbon concentration, the land and ocean CO2 fluxes,
+  the inverse CH4 emissions and the MAGICC7 heat content and heat uptake.
 - 28 members of the AR6 probabilistic ensemble, run like MAGICC7's default run with each member's parameters.
   `AR6_MEMBERS` in `tests/regression/full_run.py` lists them.
   Members 85, 243 and 371 refreeze permafrost completely, which amplifies any last-bit difference
@@ -495,6 +495,10 @@ In the default, emissions-driven, permafrost and concentration-driven runs,
 temperature, concentrations and total ERF match MAGICC7 to the last bit in every year.
 So do temperature and concentrations in the nitrogen-limited run.
 All 17 variants match to the last bit in temperature and CO2 concentration.
+In the default and concentration-driven runs,
+`MAGICC7 Ocean Heat Content` matches to the last bit in every year but the last,
+and `MAGICC7 Heat Uptake` in every year but the last two,
+where MAGICC7 copies the third-last year's ocean heat uptake.
 The ERF subtotals agree within a relative 1e-13, because RSCM sums them in a different order.
 The concentration-driven land CO2 flux agrees within 1e-12 GtC/yr,
 because RSCM takes it as the change in pools of about 500 GtC.

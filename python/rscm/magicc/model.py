@@ -63,6 +63,7 @@ from rscm.magicc import prescribed as pr
 from rscm.names import (
     ATMOSPHERIC_CONCENTRATIONS_CO2,
     EQUILIBRIUM_CLIMATE_SENSITIVITY,
+    MAGICC7_OCEAN_HEAT_CONTENT,
     NORMALISED_ERF_AEROSOLS_DIRECT_EFFECT_NO3,
     OCEAN_HEAT_CONTENT,
     SEA_LEVEL_RISE_THERMAL_EXPANSION,
@@ -395,6 +396,7 @@ def _climate_initial_values(climate: ComponentSpec) -> dict[str, float]:
         SURFACE_AIR_TEMPERATURE_CHANGE,
         SEA_SURFACE_TEMPERATURE,
         OCEAN_HEAT_CONTENT,
+        MAGICC7_OCEAN_HEAT_CONTENT,
     ]
     if climate.parameters.get("thermal_expansion") is not None:
         names.append(SEA_LEVEL_RISE_THERMAL_EXPANSION)

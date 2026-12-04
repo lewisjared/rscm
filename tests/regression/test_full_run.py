@@ -39,6 +39,8 @@ from rscm.names import (
     ERF_ANTHROPOGENIC,
     ERF_GREENHOUSE_GASES,
     LIFETIME_CH4_OH,
+    MAGICC7_HEAT_UPTAKE,
+    MAGICC7_OCEAN_HEAT_CONTENT,
     SECTORS,
     SURFACE_AIR_TEMPERATURE_CHANGE,
 )
@@ -428,6 +430,19 @@ def test_nitrogen_coupled_run():
     _assert_concentrations(model, run, ("CO2", "CH4", "N2O"))
 
 
+def _assert_magicc7_heat(model, run):
+    # MAGICC7 writes heat content in 1e22 J
+    full_run.assert_close(
+        full_run.output(model, MAGICC7_OCEAN_HEAT_CONTENT)[:-1],
+        run.series(MAGICC7_OCEAN_HEAT_CONTENT)[:-1] * 1e22,
+    )
+    # MAGICC7 copies its third-last year's ocean heat uptake into the last two
+    full_run.assert_close(
+        full_run.output(model, MAGICC7_HEAT_UPTAKE)[:-2],
+        run.series(MAGICC7_HEAT_UPTAKE)[:-2],
+    )
+
+
 def test_default_run():
     """The packaged defaults reproduce MAGICC7's default run.
 
@@ -440,6 +455,7 @@ def test_default_run():
         model, run, ("CO2", "CH4", "N2O", *full.halocarbon_species())
     )
     _assert_total_erf(model, run)
+    _assert_magicc7_heat(model, run)
 
 
 def test_default_run_to_2300():
@@ -463,6 +479,7 @@ def test_concentration_driven_run():
         model, run, ("CO2", "CH4", "N2O", *full.halocarbon_species())
     )
     _assert_total_erf(model, run)
+    _assert_magicc7_heat(model, run)
     land = "Net Atmosphere to Land Flux|CO2"
     # RSCM differences pools of about 500 GtC, which rounds to 1e-13
     full_run.assert_close(

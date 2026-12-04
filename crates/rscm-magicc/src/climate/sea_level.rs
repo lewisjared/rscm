@@ -57,18 +57,12 @@ pub fn thermal_expansion_increment(
     let [p1, p2, p3, p4, p5, p6] = expansion.coefficients;
     let sc = expansion.scaling;
     let (mld, dz) = (climate.mixed_layer_depth, climate.layer_thickness);
-    let bound = |b: usize| match b {
-        0 => 0.0,
-        _ => (b - 1) as FloatValue * dz + mld,
-    };
-    let area = |hemi, l| {
-        (climate.ocean_area_at_depth(hemi, bound(l + 1))
-            + climate.ocean_area_at_depth(hemi, bound(l)))
-            * 0.5
-    };
     let total: FloatValue = (0..climate.n_layers)
         .map(|l| {
-            let (area_nh, area_sh) = (area(0, l), area(1, l));
+            let (area_nh, area_sh) = (
+                climate.ocean_layer_area(0, l),
+                climate.ocean_layer_area(1, l),
+            );
             let (w_nh, w_sh) = (area_nh * nh_ocean, area_sh * sh_ocean);
             let world = |t: &[Vec<FloatValue>]| (w_nh * t[0][l] + w_sh * t[1][l]) / (w_nh + w_sh);
             let (t_start, t_end) = (world(start), world(end));
