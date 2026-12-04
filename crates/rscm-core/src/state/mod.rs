@@ -614,6 +614,74 @@ impl<'a> InputState<'a> {
     }
 }
 
+impl InputState<'_> {
+    /// Input `name` alone, holding its storage so it can be read after this state is gone.
+    ///
+    /// Shares the storage of a planned state, and copies it from a listed one.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the variable is not found.
+    pub(crate) fn detach(&self, name: &str) -> DetachedInput {
+        let position = self
+            .position(name)
+            .unwrap_or_else(|| panic!("Variable '{}' not found in input state", name));
+        let (item, transform) = match &self.state {
+            Items::Planned { items, plan } => (
+                Arc::clone(&items[plan.indices[position]]),
+                plan.transforms[position].clone(),
+            ),
+            Items::Listed(items) => (Arc::new(items[position].clone()), None),
+        };
+        DetachedInput {
+            items: [item],
+            plan: InputPlan {
+                indices: vec![0],
+                order: vec![0],
+                transforms: vec![transform],
+            },
+            current_time: self.current_time,
+            time_index: self.time_index,
+        }
+    }
+}
+
+/// One input of an [`InputState`], read through [`DetachedInput::state`] as that state reads it.
+///
+/// Holding it keeps the storage alive, so a model writing to that storage copies it first.
+#[derive(Debug)]
+pub(crate) struct DetachedInput {
+    items: [Arc<TimeseriesItem>; 1],
+    plan: InputPlan,
+    current_time: Time,
+    time_index: Option<usize>,
+}
+
+impl DetachedInput {
+    /// Name of the input.
+    pub(crate) fn name(&self) -> &str {
+        &self.items[0].name
+    }
+
+    /// Time axis of the stored values.
+    pub(crate) fn time_axis(&self) -> &TimeAxis {
+        self.items[0].data.time_axis_ref()
+    }
+
+    /// A state holding only this input.
+    pub(crate) fn state(&self) -> InputState<'_> {
+        InputState {
+            current_time: self.current_time,
+            time_index: self.time_index,
+            state: Items::Planned {
+                items: &self.items,
+                plan: Cow::Borrowed(&self.plan),
+            },
+            next: Cell::new(0),
+        }
+    }
+}
+
 /// Point or average type from a read transform, a point without one.
 fn timeseries_type(transform: Option<&ReadTransformInfo>) -> TimeseriesType {
     transform.map_or(TimeseriesType::Point, |t| t.timeseries_type)

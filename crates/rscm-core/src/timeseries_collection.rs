@@ -25,7 +25,7 @@ use crate::component::GridType;
 use crate::errors::RSCMResult;
 use crate::spatial::{FourBoxGrid, HemisphericGrid, SpatialGrid};
 use crate::state::{FourBoxSlice, HemisphericSlice};
-use crate::timeseries::{FloatValue, GridTimeseries, Timeseries};
+use crate::timeseries::{FloatValue, GridTimeseries, TimeAxis, Timeseries};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -157,6 +157,15 @@ impl TimeseriesData {
             TimeseriesData::Scalar(ts) => ts.latest(),
             TimeseriesData::FourBox(ts) => ts.latest(),
             TimeseriesData::Hemispheric(ts) => ts.latest(),
+        }
+    }
+
+    /// Time axis of the series.
+    pub(crate) fn time_axis_ref(&self) -> &TimeAxis {
+        match self {
+            TimeseriesData::Scalar(ts) => ts.time_axis_ref(),
+            TimeseriesData::FourBox(ts) => ts.time_axis_ref(),
+            TimeseriesData::Hemispheric(ts) => ts.time_axis_ref(),
         }
     }
 
