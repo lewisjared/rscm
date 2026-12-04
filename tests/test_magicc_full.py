@@ -9,7 +9,7 @@ from rscm.core import GridType, TimeAxis
 from rscm.interop import from_inputs
 from rscm.magicc import full, model
 from rscm.magicc import prescribed as pr
-from rscm.names import Convention
+from rscm.names import ERF, Convention
 
 YEARS = np.arange(2000.0, 2006.0)
 
@@ -145,3 +145,23 @@ def test_volcanic_pattern_stops_at_the_run_end(end, last):
     assert forcing["regional_pattern_years"] == [1750.0, last]
     assert forcing["scale"] == p["rf_volcanic_scale"]
     assert forcing["internal_efficacy"] is None
+
+
+@pytest.mark.parametrize(
+    ("mode", "agents", "volcanic"),
+    [
+        ("ALL", None, True),
+        ("natural", ["Solar"], True),
+        ("CO2CH4N2O", ["CO2", "CH4", "N2O"], False),
+        ("QEXTRA", [], False),
+    ],
+)
+def test_run_mode_selects_total_agents_and_volcanic_forcing(mode, agents, volcanic):
+    p = {**full.default_parameters(), "rf_total_runmodus": mode}
+
+    climate = full.climate_parameters(p, full.load_inputs(p), 1750.0, 2100.0)
+
+    assert full._total_agents(p) == (
+        None if agents is None else [f"{ERF}|{a}" for a in agents]
+    )
+    assert (climate["subannual_forcing"] is not None) == volcanic

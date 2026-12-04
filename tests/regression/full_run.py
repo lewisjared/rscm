@@ -232,6 +232,16 @@ VARIANTS = (
 )
 
 
+# MAGICC7 ``rf_total_runmodus`` values of the run mode variants, named in lower case.
+RUN_MODES = tuple(mode for mode in full.TOTAL_RUN_MODES if mode != "ALL")
+
+
+@cache
+def load_run_mode(mode: str) -> FullRun:
+    """Load the variant of the reference run with the run mode ``mode``."""
+    return load_variant(f"runmodus_{mode.lower()}")
+
+
 # AR6 ensemble members kept as fixtures, `generate_ar6_ensemble.MEMBERS`.
 AR6_MEMBERS = (*range(0, 600, 30), 9, 85, 126, 167, 243, 371, 444, 489)
 
@@ -529,7 +539,11 @@ class Reported:
         )
 
     def total(self) -> NDArray[np.float64]:
-        """Reported total ERF, with MAGICC7's own volcanic ERF."""
+        """Reported total ERF, with MAGICC7's own volcanic ERF.
+
+        It sums the agents of the run's ``rf_total_runmodus``,
+        and adds volcanic ERF in the modes that have it.
+        """
         leaves = {
             name: self.erf(name, output(self.model, f"{ERF}|{name}"))
             for name in (
@@ -552,15 +566,21 @@ class Reported:
         biomass = _sum([prescribed[name] for name in full.BIOMASS_AGENTS])
         leaves[full.BIOMASS] = self.erf(full.BIOMASS, biomass)
 
-        def tree(term: Any) -> NDArray[np.float64]:
-            return (
-                _sum([tree(t) for t in term])
-                if isinstance(term, list)
-                else leaves[term]
-            )
+        mode = full._upper(self.run.parameters["rf_total_runmodus"])
+        agents = full.TOTAL_RUN_MODES[mode]
 
-        anthropogenic = tree([t for t in full.SUMMATION if t != "Solar"])
-        return (anthropogenic + leaves["Solar"]) + self.run.series(f"{ERF}|Volcanic")
+        def tree(term: Any) -> NDArray[np.float64] | None:
+            if not isinstance(term, list):
+                return leaves[term] if agents is None or term in agents else None
+            terms = [t for t in map(tree, term) if t is not None]
+            return _sum(terms) if terms else None
+
+        total = tree(full.SUMMATION)
+        if total is None:
+            total = np.zeros(len(self.run.years))
+        if mode in full.VOLCANIC_RUN_MODES:
+            total = total + self.run.series(f"{ERF}|Volcanic")
+        return total
 
 
 def magicc7_structure(run: FullRun, **extra: Any) -> dict[str, Any]:

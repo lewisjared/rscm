@@ -128,9 +128,10 @@ MAGICC_PARAMETERS: dict[str, ParameterInfo] = {
     # Forcing mode control
     "rf_total_runmodus": ParameterInfo(
         name="rf_total_runmodus",
-        status=ParameterStatus.NOT_IMPLEMENTED,
+        status=ParameterStatus.SUPPORTED,
+        rscm_path="components.forcing.parameters.total_run_mode",
         unit=None,
-        description="Forcing run mode (e.g., CO2-only)",
+        description="Agents in the total forcing (e.g., CO2-only), not NONCO2EMISSIONS",
         category="forcing",
     ),
     "rf_efficacy_apply": ParameterInfo(

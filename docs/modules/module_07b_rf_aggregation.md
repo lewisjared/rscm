@@ -24,7 +24,8 @@ because floating-point addition is not associative.
 - **Status**: Implemented. See the [status table](README.md#rscm-implementation-status).
 - **Tests**: `test_coupled_run` in `tests/regression/test_full_run.py` checks total ERF and temperature,
   including the `no_efficacy` (`RF_EFFICACY_APPLY` 0) and `prescribed_efficacy` (1) variants.
-  `test_forcing_subtotals` checks the [reported subtotals](#reported-subtotals).
+  `test_forcing_subtotals` checks the [reported subtotals](#reported-subtotals),
+  and `test_run_mode` each [run mode](#run-modes) RSCM implements.
   `aggregation.rs` has Rust unit tests for the patterns and efficacy methods.
 
 Volcanic forcing enters `ClimateUDEB` directly, as in MAGICC7.
@@ -207,6 +208,10 @@ The subtotals are built in the same order as above:
 - `KYOTOGHG` = CO2 + CH4 + N2O + FGASSUM, and `GHG` = KYOTOGHG + MHALOSUM.
 - `CO2CH4N2O` = CO2 + CH4 + N2O.
 - `AEROSOL` = TOTAER_DIR + CLOUD_TOT.
+- `TOTAL_ANTHRO` = GHG + TOTAER_DIR + CLOUD_TOT + OZTOTAL + CH4OXSTRATH2O + LANDUSE + BCSNOW
+  + the aviation agents.
+- `ALL` adds SOLAR and the extra forcing `QXTRA` to `TOTAL_ANTHRO`,
+  which adds the agents in the order of the summation above.
 
 | Mode              | Total                                                        |
 | ----------------- | ------------------------------------------------------------ |
@@ -218,12 +223,27 @@ The subtotals are built in the same order as above:
 | `CO2CH4N2O`       | CO2, CH4 and N2O                                             |
 | `GHG`             | CO2, CH4, N2O and all halocarbons                            |
 | `AEROSOL`         | Direct aerosols and cloud albedo                             |
-| `STRATO3`         | Stratospheric ozone                                          |
+| `STRATO3`         | Stratospheric ozone, without the N2O and temperature ozone feedbacks |
 | `TROPO3`          | Tropospheric ozone                                           |
-| `QEXTRA`          | Extra prescribed forcing                                     |
+| `QEXTRA`          | Extra prescribed forcing, zero without `RF_EXTRA_READ`       |
 
-Modes without natural forcing also leave out volcanic forcing.
-RSCM implements only `ALL`.
+The mode sets the RF, EffRF and ERF totals alike,
+so it changes both the forcing that drives the climate model and the reported total ERF.
+Modes without natural forcing also leave out volcanic forcing, from both.
+The agents' own forcing and the [reported subtotals](#reported-subtotals) do not change,
+except through the climate they drive.
+`NONCO2EMISSIONS` also sets fossil CO2 emissions to the CO2 from CH4 oxidation,
+and land-use CO2 emissions to zero, for the carbon cycle alone.
+The F-gas pattern still follows the scenario's fossil CO2 emissions.
+
+The translation sets `ForcingAggregation`'s `total_agents` to the mode's agents
+(`rscm.magicc.full.TOTAL_RUN_MODES`),
+and leaves out `ClimateUDEB`'s `subannual_forcing` outside `ALL` and `NATURAL`.
+`total_agents` keeps the order of `summation`, so each mode adds its agents as MAGICC7 does.
+`QEXTRA` has no agents, as RSCM has no extra forcing.
+RSCM implements every mode but `NONCO2EMISSIONS`,
+because its fossil CO2 emissions also drive the F-gas pattern,
+so zeroing them for the carbon cycle alone needs a separate input.
 
 ### Reported subtotals
 
@@ -311,6 +331,9 @@ because Gauss-Jordan elimination differs in the last bit and shifts some interna
 
 ## Issues in MAGICC7
 
+- **`NATURAL` box RF**: the `NATURAL` mode overwrites the box values of the total RF
+  with solar surface forcing.
+  Only the reported box RF is affected, and RSCM does not report it.
 - **Lagged internal efficacies**: each year uses the internal efficacies of the previous year's climate.
   RSCM reproduces this.
 
@@ -320,8 +343,9 @@ because Gauss-Jordan elimination differs in the last bit and shifts some interna
   not MAGICC7's reported ERF.
   The two differ only by rounding while every efficacy is 1.
   With another efficacy and `RF_EFFICACY_APPLY = 2`, MAGICC7 reports that agent's RF times its efficacy.
-- **Run modes, surface forcing and freeze controls**: only the `ALL` run mode is implemented,
-  there is no surface forcing and most freeze controls are missing (see [Algorithm](#algorithm)).
+- **Run modes**: `NONCO2EMISSIONS` is not implemented (see [Run modes](#run-modes)).
+- **Surface forcing and freeze controls**: there is no surface forcing
+  and most freeze controls are missing (see [Algorithm](#algorithm)).
 - **NaN checks**: MAGICC7 stops with a fatal error that names each agent whose EffRF is NaN.
   `ForcingAggregation` does not check.
 

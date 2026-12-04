@@ -593,7 +593,6 @@ UNSUPPORTED_PARAMETERS: dict[str, Unsupported] = {
     "rf_preind_referenceyr": differs(
         "a preindustrial forcing reference year other than 1750"
     ),
-    "rf_total_runmodus": differs("forcing run modes other than ALL"),
     "rf_volc_futr_meanlastxyears": differs(
         "future volcanic forcing from a recent mean"
     ),

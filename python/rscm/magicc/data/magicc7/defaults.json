@@ -450,6 +450,7 @@
   "rf_soxi_dir_factor": 0.003993938968057363,
   "rf_soxi_dir_wm2": -0.1774,
   "rf_soxi_dir_yr": 2019,
+  "rf_total_runmodus": "ALL",
   "rf_volc_forc_pattern_max_last_year": 2015,
   "rf_volcanic_scale": 0.74,
   "slr_expansion_params": [
@@ -1261,7 +1262,6 @@
   "rf_soxb_dir_apply": 3,
   "rf_stratoz_constantafteryr": 10000,
   "rf_total_constantafteryr": 10000,
-  "rf_total_runmodus": "ALL",
   "rf_tropoz_constantafteryr": 10000,
   "rf_volc_futr_meanlastxyears": 0,
   "rf_volcanic_historic_meanzero": 0,

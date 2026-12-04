@@ -8,7 +8,7 @@ against its own MAGICC counterpart as well as the coupled model.
 
 A second run enables permafrost and a third nitrogen limitation with deposition
 from emissions. A fourth writes sea level rise,
-the variants each change one climate, efficacy or method switch,
+the variants each change one climate, efficacy, method or run mode switch,
 a run prescribes concentrations throughout,
 and a last run is the default run extended to 2300.
 Their emissions and inputs are unchanged,
@@ -198,7 +198,8 @@ LONG = make_config(DEFAULT_SWITCHES, endyear=2300)
 # Variables kept from the long run, with its emissions after the reference run ends.
 LONG_VARIABLES = (*VARIANT_VARIABLES, "Emissions|*")
 
-# Climate, efficacy and method switches of the emissions run, each changed alone.
+# Climate, efficacy, method and run mode switches of the emissions run, each alone.
+# NONCO2EMISSIONS is left out, as RSCM does not implement it.
 VARIANTS = {
     "ecs_1p5": {"core_climatesensitivity": 1.5},
     "ecs_4p5": {"core_climatesensitivity": 4.5},
@@ -220,6 +221,20 @@ VARIANTS = {
     "no_carbon_temperature_feedback": {"co2_tempfeedback_switch": 0},
     "hilda_ocean": {"oceancc_model": "HILDA"},
     "bern_2d_ocean": {"oceancc_model": "2D-BERN"},
+    **{
+        f"runmodus_{mode.lower()}": {"rf_total_runmodus": mode}
+        for mode in (
+            "ANTHROPOGENIC",
+            "NATURAL",
+            "CO2",
+            "CO2CH4N2O",
+            "GHG",
+            "AEROSOL",
+            "STRATO3",
+            "TROPO3",
+            "QEXTRA",
+        )
+    },
 }
 
 

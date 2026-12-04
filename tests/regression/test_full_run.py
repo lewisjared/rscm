@@ -397,6 +397,16 @@ def test_coupled_run(load):
     _assert_total_erf(model, run)
 
 
+@pytest.mark.parametrize("mode", full_run.RUN_MODES)
+def test_run_mode(mode):
+    """Each ``rf_total_runmodus`` but ALL in the coupled chain against MAGICC7."""
+    run = full_run.load_run_mode(mode)
+    model = full_run.run_coupled(run)
+    _assert_temperature(model, run)
+    _assert_concentrations(model, run, ("CO2", "CH4", "N2O"))
+    _assert_total_erf(model, run)
+
+
 # RSCM nitrogen averages and their CARBONCYCLE.OUT columns.
 NITROGEN_OUTPUTS = {
     "Nitrogen Limitation Factor": ("NCYCLE_LIMIT_FACTOR", 1e-7),
