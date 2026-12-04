@@ -541,7 +541,7 @@ impl ForcingAggregation {
             .collect();
         let p = &self.parameters;
         let index = |name: &str| p.agents.iter().position(|a| a.variable == name).unwrap();
-        let fold = |agent: &dyn Fn(&str) -> Option<(Forcing, ForcingSubtotals)>| {
+        let fold = |selected: &dyn Fn(&str) -> bool| {
             let add = |(f1, s1): (Forcing, ForcingSubtotals),
                        (f2, s2): (Forcing, ForcingSubtotals)| {
                 (sum([f1, f2].into_iter()), s1 + s2)
@@ -549,25 +549,19 @@ impl ForcingAggregation {
             if p.summation.is_empty() {
                 p.agents
                     .iter()
-                    .filter_map(|a| agent(&a.variable))
+                    .zip(&per_agent)
+                    .filter_map(|(a, forcing)| selected(&a.variable).then_some(*forcing))
                     .reduce(add)
             } else {
-                fold_terms(&p.summation, agent, &add)
+                let agent = |name: &str| selected(name).then(|| per_agent[index(name)]);
+                fold_terms(&p.summation, &agent, &add)
             }
             .unwrap_or_default()
         };
-        let all = fold(&|name| Some(per_agent[index(name)]));
+        let all = fold(&|_| true);
         match &p.total_agents {
             None => all,
-            Some(names) => {
-                let (total, _) = fold(&|name| {
-                    names
-                        .iter()
-                        .any(|n| n == name)
-                        .then(|| per_agent[index(name)])
-                });
-                (total, all.1)
-            }
+            Some(names) => (fold(&|name| names.iter().any(|n| n == name)).0, all.1),
         }
     }
 }
@@ -1353,6 +1347,21 @@ mod tests {
         let (_, _, alone) = solve(&[agents[0].clone(), agents[2].clone()], None);
         assert_eq!(selected, (2.125, 1.5, alone));
         assert_eq!(solve(&agents, Some(vec![])), (0.0, 1.5, [0.0; 4]));
+    }
+
+    #[test]
+    fn agents_reading_one_variable_each_count_without_summation() {
+        let scaled = |scale| ForcingAgent {
+            scale,
+            ..named("a", false)
+        };
+        let c = component(vec![scaled(1.0), scaled(2.0)], EfficacyMethod::None);
+        assert_eq!(
+            c.aggregate(&[vec![1.0], vec![1.0]], &no_lookup, 2000.0)
+                .unwrap()
+                .0,
+            3.0
+        );
     }
 
     #[test]
