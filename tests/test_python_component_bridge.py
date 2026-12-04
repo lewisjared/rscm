@@ -101,6 +101,30 @@ class MegatonneReader(Component):
         return self.Outputs(out=inputs.emissions.get())
 
 
+class WindowKeeper(Accumulator):
+    """Accumulates as `Accumulator` does, keeping each step's input windows."""
+
+    def __init__(self, rate: float):
+        super().__init__(rate)
+        self.kept = []
+
+    def solve(self, t_current, t_next, inputs):
+        self.kept.append(inputs)
+        return super().solve(t_current, t_next, inputs)
+
+
+class RegionalKeeper(Component):
+    forcing = Input("Regional Forcing", unit="mW/m^2", grid="four_box")
+    out = Output("Out", unit="W/m^2")
+
+    def __init__(self):
+        self.kept = []
+
+    def solve(self, t_current, t_next, inputs):
+        self.kept.append(inputs.forcing)
+        return self.Outputs(out=0.0)
+
+
 class GlobalReader(Component):
     forcing = Input("Regional Forcing", unit="W/m^2")
     out = Output("Global Forcing", unit="W/m^2")
@@ -325,6 +349,60 @@ def test_scalar_input_aggregates_four_box_variable():
 
     out = model.timeseries().get_timeseries_by_name("Global Forcing").values()
     np.testing.assert_allclose(out[1:], 2.2)
+
+
+def test_windows_kept_past_their_step_read_that_step():
+    keeper = WindowKeeper(rate=2.0)
+    model = build(keeper)
+    model.run()
+
+    stock = model.timeseries().get_timeseries_by_name("Carbon Stock").values()
+    assert len(keeper.kept) == len(YEARS) - 1
+    for step, inputs in enumerate(keeper.kept):
+        np.testing.assert_array_equal(
+            inputs.emissions.to_array(), np.arange(1.0, 6.0)[: step + 2]
+        )
+        # The stock at the end of the step was unwritten when the step ran.
+        np.testing.assert_array_equal(
+            inputs.stock.to_array()[: step + 1], stock[: step + 1]
+        )
+        assert np.isnan(inputs.stock.to_array()[step + 1])
+        assert inputs.stock.get() == stock[step]
+        assert inputs.stock.get_time() == YEARS[step]
+
+
+def test_four_box_window_reads_converted_regions():
+    schema = VariableSchema()
+    schema.add_variable("Regional Forcing", "W/m^2", GridType.FourBox)
+    schema.add_variable("Out", "W/m^2")
+    regional = np.arange(len(YEARS) * 4.0).reshape(len(YEARS), 4)
+    keeper = RegionalKeeper()
+    model = (
+        ModelBuilder()
+        .with_time_axis(AXIS)
+        .with_schema(schema)
+        .with_component(keeper)
+        .with_prescribed_variable(
+            "Regional Forcing",
+            FourBoxTimeseries(regional, AXIS, "W/m^2", InterpolationStrategy.Linear),
+        )
+        .build()
+    )
+    model.run()
+
+    converted = regional * 1000.0
+    for step, window in enumerate(keeper.kept):
+        assert len(window) == step + 2
+        assert window.get().to_list() == converted[step + 1].tolist()
+        assert window.history(1).to_list() == converted[step].tolist()
+        assert (
+            window.interpolate(YEARS[step] + 0.5).to_list()
+            == ((converted[step] + converted[step + 1]) / 2).tolist()
+        )
+        for region in range(4):
+            np.testing.assert_array_equal(
+                window.region(region).to_array(), converted[: step + 2, region]
+            )
 
 
 @pytest.mark.parametrize(

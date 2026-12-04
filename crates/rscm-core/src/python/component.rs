@@ -3,9 +3,10 @@ use crate::component::{Component, InputState, OutputState};
 use crate::errors::{RSCMError, RSCMResult};
 use crate::python::state::{
     PyFourBoxTimeseriesWindow, PyHemisphericTimeseriesWindow, PyStateValue, PyTimeseriesWindow,
+    Window,
 };
 use crate::python::{check_unit, rscm_error_from_py};
-use crate::timeseries::{FloatValue, Time, TimeAxis};
+use crate::timeseries::{FloatValue, Time};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyType};
@@ -310,6 +311,7 @@ impl PythonComponent {
     ///
     /// Values run from the first step to the end of the current one (index N+1),
     /// with unit conversion and grid aggregation applied.
+    /// Each window holds its input's storage and reads values on access, so building it copies none.
     fn input_windows<'py>(
         &self,
         py: Python<'py>,
@@ -321,55 +323,41 @@ impl PythonComponent {
             let window = match definition.grid {
                 GridType::Scalar => {
                     let w = input_state.get_scalar_window(name);
-                    let index = input_state.time_index(w.time_axis(), name);
-                    let times = through_next(w.time_axis(), index);
-                    let values = times
-                        .iter()
-                        .map(|&t| w.interpolate(t))
-                        .collect::<RSCMResult<Vec<_>>>()?;
-                    PyTimeseriesWindow::new(
-                        values,
-                        index,
-                        Some(times),
+                    PyTimeseriesWindow(Window::stored(
+                        input_state.detach(name),
+                        input_state.time_index(w.time_axis(), name),
                         w.variable_source(),
                         w.timeseries_type(),
-                    )?
+                        |state, name, t| state.get_scalar_window(name).interpolate(t),
+                    ))
                     .into_pyobject(py)?
                     .into_any()
                 }
                 GridType::FourBox => {
                     let w = input_state.get_four_box_window(name);
-                    let index = input_state.time_index(w.time_axis(), name);
-                    let times = through_next(w.time_axis(), index);
-                    let values = times
-                        .iter()
-                        .map(|&t| regions(w.interpolate_all(t)?))
-                        .collect::<RSCMResult<Vec<_>>>()?;
-                    PyFourBoxTimeseriesWindow::new(
-                        values,
-                        index,
-                        Some(times),
+                    PyFourBoxTimeseriesWindow(Window::stored(
+                        input_state.detach(name),
+                        input_state.time_index(w.time_axis(), name),
                         w.variable_source(),
                         w.timeseries_type(),
-                    )?
+                        |state, name, t| {
+                            regions(state.get_four_box_window(name).interpolate_all(t)?)
+                        },
+                    ))
                     .into_pyobject(py)?
                     .into_any()
                 }
                 GridType::Hemispheric => {
                     let w = input_state.get_hemispheric_window(name);
-                    let index = input_state.time_index(w.time_axis(), name);
-                    let times = through_next(w.time_axis(), index);
-                    let values = times
-                        .iter()
-                        .map(|&t| regions(w.interpolate_all(t)?))
-                        .collect::<RSCMResult<Vec<_>>>()?;
-                    PyHemisphericTimeseriesWindow::new(
-                        values,
-                        index,
-                        Some(times),
+                    PyHemisphericTimeseriesWindow(Window::stored(
+                        input_state.detach(name),
+                        input_state.time_index(w.time_axis(), name),
                         w.variable_source(),
                         w.timeseries_type(),
-                    )?
+                        |state, name, t| {
+                            regions(state.get_hemispheric_window(name).interpolate_all(t)?)
+                        },
+                    ))
                     .into_pyobject(py)?
                     .into_any()
                 }
@@ -378,11 +366,6 @@ impl PythonComponent {
         }
         Ok(dict)
     }
-}
-
-/// Times of `axis` from index 0 through `index + 1`, clipped to its length.
-fn through_next(axis: &TimeAxis, index: usize) -> Vec<Time> {
-    axis.values().iter().take(index + 2).copied().collect()
 }
 
 /// Regional values as a fixed-size array.

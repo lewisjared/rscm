@@ -4,14 +4,19 @@
 //! and typed output slices (FourBoxSlice, HemisphericSlice).
 
 use crate::component::TimeseriesType;
+use crate::errors::RSCMResult;
 use crate::python::resolve_index;
 use crate::spatial::{FourBoxRegion, HemisphericRegion};
-use crate::state::{FourBoxSlice, HemisphericSlice, ReadIndex, StateValue, VariableSource};
+use crate::state::{
+    DetachedInput, FourBoxSlice, HemisphericSlice, InputState, ReadIndex, StateValue,
+    VariableSource,
+};
 use crate::timeseries::{FloatValue, Time};
 use numpy::{PyArray1, ToPyArray};
 use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::{pymodule, Bound, PyResult};
+use std::sync::Arc;
 
 // =============================================================================
 // Python Typed Output Slices
@@ -425,74 +430,216 @@ impl PyStateValue {
 // Shared read logic of the Python windows
 // =============================================================================
 
-/// What a Python window knows beyond its values: their times, source and point or average type.
-#[derive(Debug, Clone)]
-pub struct WindowMeta {
-    times: Option<Vec<Time>>,
+/// Reads an input's value at a time from a state holding only that input.
+type Read<T> = Arc<dyn Fn(&InputState<'_>, &str, Time) -> RSCMResult<T> + Send + Sync>;
+
+/// Values of a Python window and their times.
+#[derive(Clone)]
+enum Values<T> {
+    /// Values given to the window's constructor.
+    Owned {
+        values: Vec<T>,
+        times: Option<Vec<Time>>,
+    },
+    /// A model input, read on access at the first `len` times of its axis.
+    Stored {
+        input: Arc<DetachedInput>,
+        len: usize,
+        read: Read<T>,
+    },
+}
+
+/// The values, position, source and point or average type a Python window reads.
+#[derive(Clone)]
+pub struct Window<T> {
+    values: Values<T>,
+    time_index: usize,
     source: VariableSource,
     timeseries_type: TimeseriesType,
 }
 
-impl WindowMeta {
-    pub fn new(
+impl<T> std::fmt::Debug for Window<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Window")
+            .field("len", &self.len())
+            .field("time_index", &self.time_index)
+            .field("source", &self.source)
+            .field("timeseries_type", &self.timeseries_type)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T> Window<T> {
+    fn len(&self) -> usize {
+        match &self.values {
+            Values::Owned { values, .. } => values.len(),
+            Values::Stored { len, .. } => *len,
+        }
+    }
+}
+
+impl<T: Copy + Send + Sync + 'static> Window<T> {
+    fn owned(
+        values: Vec<T>,
+        time_index: usize,
         times: Option<Vec<Time>>,
         source: VariableSource,
         timeseries_type: TimeseriesType,
-        len: usize,
     ) -> PyResult<Self> {
+        if time_index >= values.len() && !values.is_empty() {
+            return Err(PyValueError::new_err(format!(
+                "time_index {} out of bounds for values of length {}",
+                time_index,
+                values.len()
+            )));
+        }
         if let Some(times) = &times {
-            if times.len() != len {
+            if times.len() != values.len() {
                 return Err(PyValueError::new_err(format!(
                     "times has length {} but values has length {}",
                     times.len(),
-                    len
+                    values.len()
                 )));
             }
         }
         Ok(Self {
-            times,
+            values: Values::Owned { values, times },
+            time_index,
             source,
             timeseries_type,
         })
     }
 
-    fn read_index(&self, current: usize, len: usize) -> ReadIndex {
-        ReadIndex {
-            current,
-            len,
+    /// Window over `input` from its first step through `time_index + 1`, read on access.
+    pub(crate) fn stored(
+        input: DetachedInput,
+        time_index: usize,
+        source: VariableSource,
+        timeseries_type: TimeseriesType,
+        read: fn(&InputState<'_>, &str, Time) -> RSCMResult<T>,
+    ) -> Self {
+        let len = (time_index + 2).min(input.time_axis().len());
+        Self {
+            values: Values::Stored {
+                input: Arc::new(input),
+                len,
+                read: Arc::new(read),
+            },
+            time_index,
+            source,
+            timeseries_type,
+        }
+    }
+
+    /// Value at `index`, or None past the end.
+    fn value(&self, index: usize) -> PyResult<Option<T>> {
+        match &self.values {
+            Values::Owned { values, .. } => Ok(values.get(index).copied()),
+            Values::Stored { input, len, read } => {
+                if index >= *len {
+                    return Ok(None);
+                }
+                let t = input.time_axis().values()[index];
+                Ok(Some(read(&input.state(), input.name(), t)?))
+            }
+        }
+    }
+
+    fn value_at(&self, index: usize) -> PyResult<T> {
+        self.value(index)?.ok_or_else(|| {
+            PyIndexError::new_err(format!(
+                "index {index} is out of range for {} values",
+                self.len()
+            ))
+        })
+    }
+
+    fn to_vec(&self) -> PyResult<Vec<T>> {
+        (0..self.len()).map(|i| self.value_at(i)).collect()
+    }
+
+    /// The same window with `f` applied to each value.
+    fn map<U: Copy + Send + Sync + 'static>(
+        &self,
+        f: impl Fn(T) -> U + Send + Sync + 'static,
+    ) -> Window<U> {
+        let values = match &self.values {
+            Values::Owned { values, times } => Values::Owned {
+                values: values.iter().map(|&v| f(v)).collect(),
+                times: times.clone(),
+            },
+            Values::Stored { input, len, read } => {
+                let read = Arc::clone(read);
+                Values::Stored {
+                    input: Arc::clone(input),
+                    len: *len,
+                    read: Arc::new(move |state: &InputState<'_>, name: &str, t: Time| {
+                        read(state, name, t).map(&f)
+                    }),
+                }
+            }
+        };
+        Window {
+            values,
+            time_index: self.time_index,
             source: self.source,
             timeseries_type: self.timeseries_type,
         }
     }
 
-    fn times(&self) -> PyResult<&[Time]> {
-        self.times
-            .as_deref()
-            .ok_or_else(|| PyValueError::new_err("This window was built without times"))
+    fn index(&self) -> ReadIndex {
+        ReadIndex {
+            current: self.time_index,
+            len: self.len(),
+            source: self.source,
+            timeseries_type: self.timeseries_type,
+        }
     }
 
-    fn time_at(&self, index: usize) -> PyResult<Time> {
+    fn get(&self) -> PyResult<T> {
+        self.history(0)?
+            .ok_or_else(|| PyValueError::new_err("No value available at current index"))
+    }
+
+    fn history(&self, n: isize) -> PyResult<Option<T>> {
+        match self.index().history(history_step(n)?) {
+            Some(i) => self.value(i),
+            None => Ok(None),
+        }
+    }
+
+    fn interval(&self) -> PyResult<(T, T)> {
+        let (start, end) = self
+            .index()
+            .interval()
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok((self.value_at(start)?, self.value_at(end)?))
+    }
+
+    fn times(&self) -> PyResult<&[Time]> {
+        match &self.values {
+            Values::Owned { times, .. } => times
+                .as_deref()
+                .ok_or_else(|| PyValueError::new_err("This window was built without times")),
+            Values::Stored { input, len, .. } => Ok(&input
+                .time_axis()
+                .values()
+                .to_slice()
+                .expect("a time axis is contiguous")[..*len]),
+        }
+    }
+
+    fn get_time(&self) -> PyResult<Time> {
         self.times()?
-            .get(index)
+            .get(self.index().get())
             .copied()
             .ok_or_else(|| PyValueError::new_err("No value available at current index"))
     }
 
-    fn interval(&self, current: usize, len: usize) -> PyResult<(usize, usize)> {
-        self.read_index(current, len)
-            .interval()
-            .map_err(|e| PyValueError::new_err(e.to_string()))
-    }
-
-    /// Value at `t` from `value(index)`, held beyond the ends.
+    /// Value at `t`, held beyond the ends.
     ///
     /// Between nodes, averages hold the earlier value and points interpolate linearly.
-    fn interpolate<T>(
-        &self,
-        t: Time,
-        value: impl Fn(usize) -> T,
-        lerp: impl Fn(T, T, f64) -> T,
-    ) -> PyResult<T> {
+    fn interpolate(&self, t: Time, lerp: impl Fn(T, T, f64) -> T) -> PyResult<T> {
         if t.is_nan() {
             return Err(PyValueError::new_err("Cannot interpolate at a NaN time"));
         }
@@ -503,14 +650,18 @@ impl WindowMeta {
             .ok_or_else(|| PyValueError::new_err("Window has no values"))?;
         let after = times.partition_point(|&node| node <= t);
         if after == 0 {
-            return Ok(value(0));
+            return self.value_at(0);
         }
         let before = after - 1;
         if before == last || times[before] == t || self.timeseries_type == TimeseriesType::Average {
-            return Ok(value(before));
+            return self.value_at(before);
         }
         let fraction = (t - times[before]) / (times[after] - times[before]);
-        Ok(lerp(value(before), value(after), fraction))
+        Ok(lerp(
+            self.value_at(before)?,
+            self.value_at(after)?,
+            fraction,
+        ))
     }
 }
 
@@ -537,9 +688,9 @@ fn lerp_regions<const N: usize>(
 
 /// Python wrapper for TimeseriesWindow
 ///
-/// Provides zero-cost view-like access to scalar timeseries data.
-/// Since Python can't handle Rust lifetimes, this stores a copy of the
-/// values and current position.
+/// Provides view-like access to scalar timeseries data.
+/// A window the model builds reads its values from the model's storage on access,
+/// so building one does not copy its history.
 ///
 /// Example:
 ///     window = TimeseriesWindow(values=[1.0, 2.0, 3.0], time_index=1)
@@ -548,11 +699,7 @@ fn lerp_regions<const N: usize>(
 #[pyclass]
 #[pyo3(name = "TimeseriesWindow")]
 #[derive(Debug, Clone)]
-pub struct PyTimeseriesWindow {
-    values: Vec<FloatValue>,
-    time_index: usize,
-    meta: WindowMeta,
-}
+pub struct PyTimeseriesWindow(pub Window<FloatValue>);
 
 #[pymethods]
 impl PyTimeseriesWindow {
@@ -572,19 +719,7 @@ impl PyTimeseriesWindow {
         source: VariableSource,
         timeseries_type: TimeseriesType,
     ) -> PyResult<Self> {
-        if time_index >= values.len() && !values.is_empty() {
-            return Err(PyValueError::new_err(format!(
-                "time_index {} out of bounds for values of length {}",
-                time_index,
-                values.len()
-            )));
-        }
-        let meta = WindowMeta::new(times, source, timeseries_type, values.len())?;
-        Ok(Self {
-            values,
-            time_index,
-            meta,
-        })
+        Window::owned(values, time_index, times, source, timeseries_type).map(Self)
     }
 
     /// Value at the index the model reads for this input.
@@ -592,79 +727,68 @@ impl PyTimeseriesWindow {
     /// A point reads index N+1, or N for own state and a lagged edge.
     /// An average reads index N, or N-1 for own state.
     fn get(&self) -> PyResult<FloatValue> {
-        self.history(0)?
-            .ok_or_else(|| PyValueError::new_err("No value available at current index"))
+        self.0.get()
     }
 
     /// Time of the value `get()` returns.
     fn get_time(&self) -> PyResult<Time> {
-        self.meta.time_at(self.index().get())
+        self.0.get_time()
     }
 
     /// Value `n` steps before the one `get()` returns, or None before the first step.
     fn history(&self, n: isize) -> PyResult<Option<FloatValue>> {
-        Ok(self
-            .index()
-            .history(history_step(n)?)
-            .and_then(|i| self.values.get(i).copied()))
+        self.0.history(n)
     }
 
     /// Number of values `history` can read.
     fn history_len(&self) -> usize {
-        self.index().history_len()
+        self.0.index().history_len()
     }
 
     /// Values at the start and end of the step.
     ///
     /// Raises ValueError on an average and on a component's own state.
     fn interval(&self) -> PyResult<(FloatValue, FloatValue)> {
-        let (start, end) = self.meta.interval(self.time_index, self.values.len())?;
-        Ok((self.values[start], self.values[end]))
+        self.0.interval()
     }
 
     /// Value at time `t`, held at the first or last value beyond the window.
     fn interpolate(&self, t: Time) -> PyResult<FloatValue> {
-        self.meta.interpolate(t, |i| self.values[i], lerp)
+        self.0.interpolate(t, lerp)
     }
 
     /// Source of the variable, which decides the index `get()` reads.
     #[getter]
     fn source(&self) -> VariableSource {
-        self.meta.source
+        self.0.source
     }
 
     /// Whether the variable is a point or an average.
     #[getter]
     fn timeseries_type(&self) -> TimeseriesType {
-        self.meta.timeseries_type
+        self.0.timeseries_type
     }
 
     /// Get all values as numpy array
-    fn to_array<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<FloatValue>> {
-        self.values.clone().to_pyarray(py)
+    fn to_array<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray1<FloatValue>>> {
+        Ok(self.0.to_vec()?.to_pyarray(py))
     }
 
     /// Get the number of values
     fn __len__(&self) -> usize {
-        self.values.len()
+        self.0.len()
     }
 
     fn __repr__(&self) -> String {
         format!(
             "TimeseriesWindow(len={}, time_index={}, current={})",
-            self.values.len(),
-            self.time_index,
-            self.values
-                .get(self.time_index)
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "N/A".to_string())
+            self.0.len(),
+            self.0.time_index,
+            match self.0.value(self.0.time_index) {
+                Ok(Some(v)) => v.to_string(),
+                _ => "N/A".to_string(),
+            }
         )
-    }
-}
-
-impl PyTimeseriesWindow {
-    fn index(&self) -> ReadIndex {
-        self.meta.read_index(self.time_index, self.values.len())
     }
 }
 
@@ -679,11 +803,10 @@ impl PyTimeseriesWindow {
 #[pyclass]
 #[pyo3(name = "FourBoxTimeseriesWindow")]
 #[derive(Debug, Clone)]
-pub struct PyFourBoxTimeseriesWindow {
-    /// Values stored as [step][region]
-    values: Vec<[FloatValue; 4]>,
-    time_index: usize,
-    meta: WindowMeta,
+pub struct PyFourBoxTimeseriesWindow(pub Window<[FloatValue; 4]>);
+
+fn four_box(values: [FloatValue; 4]) -> PyFourBoxSlice {
+    PyFourBoxSlice(FourBoxSlice::from_array(values))
 }
 
 #[pymethods]
@@ -704,19 +827,7 @@ impl PyFourBoxTimeseriesWindow {
         source: VariableSource,
         timeseries_type: TimeseriesType,
     ) -> PyResult<Self> {
-        if time_index >= values.len() && !values.is_empty() {
-            return Err(PyValueError::new_err(format!(
-                "time_index {} out of bounds for values of length {}",
-                time_index,
-                values.len()
-            )));
-        }
-        let meta = WindowMeta::new(times, source, timeseries_type, values.len())?;
-        Ok(Self {
-            values,
-            time_index,
-            meta,
-        })
+        Window::owned(values, time_index, times, source, timeseries_type).map(Self)
     }
 
     /// All regional values at the index the model reads for this input.
@@ -724,86 +835,65 @@ impl PyFourBoxTimeseriesWindow {
     /// A point reads index N+1, or N for own state and a lagged edge.
     /// An average reads index N, or N-1 for own state.
     fn get(&self) -> PyResult<PyFourBoxSlice> {
-        self.history(0)?
-            .ok_or_else(|| PyValueError::new_err("No value available at current index"))
+        self.0.get().map(four_box)
     }
 
     /// Time of the values `get()` returns.
     fn get_time(&self) -> PyResult<Time> {
-        self.meta.time_at(self.index().get())
+        self.0.get_time()
     }
 
     /// Regional values `n` steps before those `get()` returns, or None before the first step.
     fn history(&self, n: isize) -> PyResult<Option<PyFourBoxSlice>> {
-        Ok(self
-            .index()
-            .history(history_step(n)?)
-            .and_then(|i| self.values.get(i))
-            .map(|v| PyFourBoxSlice(FourBoxSlice::from_array(*v))))
+        Ok(self.0.history(n)?.map(four_box))
     }
 
     /// Number of values `history` can read.
     fn history_len(&self) -> usize {
-        self.index().history_len()
+        self.0.index().history_len()
     }
 
     /// Regional values at the start and end of the step.
     ///
     /// Raises ValueError on an average and on a component's own state.
     fn interval(&self) -> PyResult<(PyFourBoxSlice, PyFourBoxSlice)> {
-        let (start, end) = self.meta.interval(self.time_index, self.values.len())?;
-        Ok((
-            PyFourBoxSlice(FourBoxSlice::from_array(self.values[start])),
-            PyFourBoxSlice(FourBoxSlice::from_array(self.values[end])),
-        ))
+        let (start, end) = self.0.interval()?;
+        Ok((four_box(start), four_box(end)))
     }
 
     /// Regional values at time `t`, held at the first or last values beyond the window.
     fn interpolate(&self, t: Time) -> PyResult<PyFourBoxSlice> {
-        self.meta
-            .interpolate(t, |i| self.values[i], lerp_regions)
-            .map(|v| PyFourBoxSlice(FourBoxSlice::from_array(v)))
+        self.0.interpolate(t, lerp_regions).map(four_box)
     }
 
     /// Source of the variable, which decides the index `get()` reads.
     #[getter]
     fn source(&self) -> VariableSource {
-        self.meta.source
+        self.0.source
     }
 
     /// Whether the variable is a point or an average.
     #[getter]
     fn timeseries_type(&self) -> TimeseriesType {
-        self.meta.timeseries_type
+        self.0.timeseries_type
     }
 
     /// Get a single region's timeseries as a TimeseriesWindow
     fn region(&self, region: isize) -> PyResult<PyTimeseriesWindow> {
         let region = region_index(region, 4)?;
-        let values: Vec<FloatValue> = self.values.iter().map(|v| v[region]).collect();
-        Ok(PyTimeseriesWindow {
-            values,
-            time_index: self.time_index,
-            meta: self.meta.clone(),
-        })
+        Ok(PyTimeseriesWindow(self.0.map(move |v| v[region])))
     }
 
     fn __len__(&self) -> usize {
-        self.values.len()
+        self.0.len()
     }
 
     fn __repr__(&self) -> String {
         format!(
             "FourBoxTimeseriesWindow(len={}, time_index={})",
-            self.values.len(),
-            self.time_index
+            self.0.len(),
+            self.0.time_index
         )
-    }
-}
-
-impl PyFourBoxTimeseriesWindow {
-    fn index(&self) -> ReadIndex {
-        self.meta.read_index(self.time_index, self.values.len())
     }
 }
 
@@ -811,10 +901,10 @@ impl PyFourBoxTimeseriesWindow {
 #[pyclass]
 #[pyo3(name = "HemisphericTimeseriesWindow")]
 #[derive(Debug, Clone)]
-pub struct PyHemisphericTimeseriesWindow {
-    values: Vec<[FloatValue; 2]>,
-    time_index: usize,
-    meta: WindowMeta,
+pub struct PyHemisphericTimeseriesWindow(pub Window<[FloatValue; 2]>);
+
+fn hemispheric(values: [FloatValue; 2]) -> PyHemisphericSlice {
+    PyHemisphericSlice(HemisphericSlice::from_array(values))
 }
 
 #[pymethods]
@@ -835,19 +925,7 @@ impl PyHemisphericTimeseriesWindow {
         source: VariableSource,
         timeseries_type: TimeseriesType,
     ) -> PyResult<Self> {
-        if time_index >= values.len() && !values.is_empty() {
-            return Err(PyValueError::new_err(format!(
-                "time_index {} out of bounds for values of length {}",
-                time_index,
-                values.len()
-            )));
-        }
-        let meta = WindowMeta::new(times, source, timeseries_type, values.len())?;
-        Ok(Self {
-            values,
-            time_index,
-            meta,
-        })
+        Window::owned(values, time_index, times, source, timeseries_type).map(Self)
     }
 
     /// All regional values at the index the model reads for this input.
@@ -855,86 +933,65 @@ impl PyHemisphericTimeseriesWindow {
     /// A point reads index N+1, or N for own state and a lagged edge.
     /// An average reads index N, or N-1 for own state.
     fn get(&self) -> PyResult<PyHemisphericSlice> {
-        self.history(0)?
-            .ok_or_else(|| PyValueError::new_err("No value available at current index"))
+        self.0.get().map(hemispheric)
     }
 
     /// Time of the values `get()` returns.
     fn get_time(&self) -> PyResult<Time> {
-        self.meta.time_at(self.index().get())
+        self.0.get_time()
     }
 
     /// Regional values `n` steps before those `get()` returns, or None before the first step.
     fn history(&self, n: isize) -> PyResult<Option<PyHemisphericSlice>> {
-        Ok(self
-            .index()
-            .history(history_step(n)?)
-            .and_then(|i| self.values.get(i))
-            .map(|v| PyHemisphericSlice(HemisphericSlice::from_array(*v))))
+        Ok(self.0.history(n)?.map(hemispheric))
     }
 
     /// Number of values `history` can read.
     fn history_len(&self) -> usize {
-        self.index().history_len()
+        self.0.index().history_len()
     }
 
     /// Regional values at the start and end of the step.
     ///
     /// Raises ValueError on an average and on a component's own state.
     fn interval(&self) -> PyResult<(PyHemisphericSlice, PyHemisphericSlice)> {
-        let (start, end) = self.meta.interval(self.time_index, self.values.len())?;
-        Ok((
-            PyHemisphericSlice(HemisphericSlice::from_array(self.values[start])),
-            PyHemisphericSlice(HemisphericSlice::from_array(self.values[end])),
-        ))
+        let (start, end) = self.0.interval()?;
+        Ok((hemispheric(start), hemispheric(end)))
     }
 
     /// Regional values at time `t`, held at the first or last values beyond the window.
     fn interpolate(&self, t: Time) -> PyResult<PyHemisphericSlice> {
-        self.meta
-            .interpolate(t, |i| self.values[i], lerp_regions)
-            .map(|v| PyHemisphericSlice(HemisphericSlice::from_array(v)))
+        self.0.interpolate(t, lerp_regions).map(hemispheric)
     }
 
     /// Source of the variable, which decides the index `get()` reads.
     #[getter]
     fn source(&self) -> VariableSource {
-        self.meta.source
+        self.0.source
     }
 
     /// Whether the variable is a point or an average.
     #[getter]
     fn timeseries_type(&self) -> TimeseriesType {
-        self.meta.timeseries_type
+        self.0.timeseries_type
     }
 
     /// Get a single region's timeseries as a TimeseriesWindow
     fn region(&self, region: isize) -> PyResult<PyTimeseriesWindow> {
         let region = region_index(region, 2)?;
-        let values: Vec<FloatValue> = self.values.iter().map(|v| v[region]).collect();
-        Ok(PyTimeseriesWindow {
-            values,
-            time_index: self.time_index,
-            meta: self.meta.clone(),
-        })
+        Ok(PyTimeseriesWindow(self.0.map(move |v| v[region])))
     }
 
     fn __len__(&self) -> usize {
-        self.values.len()
+        self.0.len()
     }
 
     fn __repr__(&self) -> String {
         format!(
             "HemisphericTimeseriesWindow(len={}, time_index={})",
-            self.values.len(),
-            self.time_index
+            self.0.len(),
+            self.0.time_index
         )
-    }
-}
-
-impl PyHemisphericTimeseriesWindow {
-    fn index(&self) -> ReadIndex {
-        self.meta.read_index(self.time_index, self.values.len())
     }
 }
 
