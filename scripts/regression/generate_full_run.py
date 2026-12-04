@@ -142,7 +142,13 @@ SEALEVEL_VARIABLES = (
 )
 
 # Diagnostics that MAGICC7 writes only when asked.
-DIAGNOSTICS = ["DAT_N2O_TAUTOT", "DAT_PCO2S_CONC", "DAT_CH4_INVERSE_EMMS"]
+DIAGNOSTICS = [
+    "DAT_N2O_TAUTOT",
+    "DAT_PCO2S_CONC",
+    "DAT_CH4_INVERSE_EMMS",
+    "DAT_HEATCONTENT_AGGREG_TOTAL",
+    "DAT_HEATUPTK_EARTH",
+]
 
 # MAGICC7's own default: concentrations prescribed until 2015, and permafrost on.
 DEFAULT_SWITCHES = make_config(
@@ -159,6 +165,8 @@ DEFAULT_VARIABLES = (
     "N2O_TAUTOT",
     "PCO2S_CONC",
     "CH4_INVERSE_EMMS",
+    "Heat Content|Ocean",
+    "Heat Uptake",
 )
 
 # Variables kept from each variant.

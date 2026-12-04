@@ -553,6 +553,9 @@ pub const SECONDS_PER_YEAR: FloatValue = 31557600.0;
 /// Earth surface area ($\text{m}^2$), MAGICC7's value.
 pub const EARTH_SURFACE_AREA: FloatValue = 5.101e14;
 
+/// Heat in $10^{22}$ J of one $\text{W yr/m}^2$ over the Earth's surface, MAGICC7's `WATTYEARPERM2_2_JOULEE22`.
+pub const WATT_YEAR_PER_M2_TO_1E22_J: FloatValue = 5.101 * 0.315576;
+
 /// Volumetric heat capacity of seawater per unit depth ($\text{W yr / m}^2\text{ K}$).
 ///
 /// $$\frac{\rho \, c_p \, d}{\text{seconds per year}}$$
@@ -664,6 +667,21 @@ impl ClimateUDEBParameters {
             None => area[area.len() - 1],
         };
         (1.0 - (1.0 - raw) * self.depth_dependent_area).clamp(0.0, 1.0)
+    }
+
+    /// Depth of ocean layer boundary `b`, counting the surface as boundary 0 (m).
+    pub fn layer_boundary_depth(&self, b: usize) -> FloatValue {
+        match b {
+            0 => 0.0,
+            _ => (b - 1) as FloatValue * self.layer_thickness + self.mixed_layer_depth,
+        }
+    }
+
+    /// Mean relative ocean area of layer `l`, from the areas at its two boundaries.
+    pub fn ocean_layer_area(&self, hemi: usize, l: usize) -> FloatValue {
+        (self.ocean_area_at_depth(hemi, self.layer_boundary_depth(l + 1))
+            + self.ocean_area_at_depth(hemi, self.layer_boundary_depth(l)))
+            * 0.5
     }
 
     /// Compute area factors for the tridiagonal ocean solver.

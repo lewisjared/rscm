@@ -5,6 +5,8 @@
   "out_dynamic_vars": [
     "DAT_N2O_TAUTOT",
     "DAT_PCO2S_CONC",
-    "DAT_CH4_INVERSE_EMMS"
+    "DAT_CH4_INVERSE_EMMS",
+    "DAT_HEATCONTENT_AGGREG_TOTAL",
+    "DAT_HEATUPTK_EARTH"
   ]
 }
