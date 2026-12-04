@@ -95,6 +95,25 @@ def test_every_magicc7_key_is_classified_once():
     }
 
 
+def test_translation_reads_only_the_keys_it_needs():
+    class Recorder(dict):
+        def __init__(self, *args):
+            super().__init__(*args)
+            self.used: set[str] = set()
+
+        def __getitem__(self, key):
+            self.used.add(key)
+            return super().__getitem__(key)
+
+    parameters = Recorder(full.default_parameters())
+    full.translate_configuration(
+        TimeAxis.from_values(YEARS), natural_emissions={}, parameters=parameters
+    )
+
+    # generate_full_run.write_defaults records these reads to list the keys
+    assert parameters.used < parameters.keys()
+
+
 def test_unknown_key_suggests_a_name():
     with pytest.raises(InputValidationError) as error:
         translate(parameters={"core_climatesensitivty": 3.0})

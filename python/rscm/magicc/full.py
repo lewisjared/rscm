@@ -2089,9 +2089,10 @@ def translate_configuration(  # noqa: PLR0913
     }
     config: ModelConfig = {"components": components, "initial_values": initial}
     # Copies, so later edits to the caller's files or parameters leave inputs unchanged.
+    # Merged by items, since `dict(p)` would look up every key the caller passed.
     translation = Translation(
         time_axis,
-        copy.deepcopy(dict(p)),
+        copy.deepcopy({k: v for m in reversed(p.maps) for k, v in m.items()}),
         copy.deepcopy(files),
         Convention(convention),
         bugs,
