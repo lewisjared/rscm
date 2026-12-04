@@ -2,6 +2,7 @@ use crate::component::TimeseriesType;
 use crate::errors::{RSCMError, RSCMResult};
 use crate::model::{self, Model, ModelBuilder, RegionValues};
 use crate::python::component::{PyPythonComponent, PythonComponent};
+use crate::python::interrupt::{detach_interruptible, run_interruptible};
 use crate::python::pool::{resolve_pool, PyThreadPool};
 use crate::python::template::{PyPatch, PyPrescribedLayout, PyScenario, PyTemplate};
 use crate::python::timeseries::{time_axis_repr, PyTimeAxis, Reduced};
@@ -275,8 +276,7 @@ impl PyModel {
     /// Run to the end, releasing the GIL so other threads can run models meanwhile.
     fn run(mut self_: PyRefMut<Self>) -> PyResult<()> {
         let py = self_.py();
-        let model = &mut self_.0;
-        py.detach(|| model.try_run()).map_err(PyErr::from)
+        run_interruptible(py, &mut self_.0)
     }
 
     fn as_dot(&self) -> String {
@@ -533,7 +533,9 @@ pub fn py_run_models(
 ) -> PyResult<()> {
     let pool = resolve_pool(n_threads, pool.as_deref())?;
     let mut refs: Vec<&mut Model> = models.iter_mut().map(|m| &mut m.0).collect();
-    let results = py.detach(|| pool.install(|| model::run_models(&mut refs)));
+    let results = detach_interruptible(py, None, |cancel| {
+        pool.install(|| model::run_models(&mut refs, cancel))
+    })?;
     all_ok(results, "run", PyRuntimeError::new_err::<String>).map(|_| ())
 }
 

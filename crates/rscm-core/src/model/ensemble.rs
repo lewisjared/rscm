@@ -12,7 +12,7 @@ use crate::errors::{close_matches, RSCMError, RSCMResult};
 use crate::timeseries::{FloatValue, Time};
 use crate::timeseries_collection::TimeseriesData;
 
-use super::parallel::Pool;
+use super::parallel::{Cancel, Pool};
 use super::parameters::Patcher;
 use super::runtime::Model;
 use super::template::{Patch, Scenario, Template};
@@ -82,7 +82,7 @@ impl Members<'_> {
 
 /// How [`run_members`] runs an ensemble.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct EnsembleOptions {
+pub struct EnsembleOptions<'a> {
     /// Stop each run once its values up to this time are computed. Values after it are NaN.
     pub end: Option<Time>,
     /// Run the steps every scenario's prescribed data agrees on once per member,
@@ -93,6 +93,9 @@ pub struct EnsembleOptions {
     /// Each state is copied as a checkpoint saves it, so it must keep non-finite floats as
     /// [`crate::component::ComponentState`] describes.
     pub share_history: bool,
+    /// Once set, running members stop at their next step and the rest do not start,
+    /// each failing with [`RSCMError::Cancelled`].
+    pub cancel: Option<&'a Cancel>,
 }
 
 /// Run every pair of `scenarios` and `patches` from `template` on `pool`.
@@ -128,7 +131,7 @@ pub fn run_members(
     members: Members<'_>,
     outputs: &[String],
     pool: &Pool,
-    options: EnsembleOptions,
+    options: EnsembleOptions<'_>,
 ) -> RSCMResult<EnsembleOutput> {
     if let Members::Table { patcher, .. } = members {
         template.check_patcher(patcher)?;
@@ -167,6 +170,7 @@ pub fn run_members(
         members,
         slots,
         end: options.end,
+        cancel: options.cancel,
         kept: options
             .end
             .map_or(n_time, |end| time.iter().take_while(|&&t| t <= end).count()),
@@ -205,11 +209,16 @@ struct Run<'a, 'm> {
     /// The stored slot of each output.
     slots: Vec<usize>,
     end: Option<Time>,
+    cancel: Option<&'a Cancel>,
     /// How many times are computed up to `end`.
     kept: usize,
 }
 
 impl Run<'_, '_> {
+    fn cancelled(&self) -> bool {
+        self.cancel.is_some_and(Cancel::is_cancelled)
+    }
+
     /// Run each member of each scenario on its own from the first step, writing its rows of `values`.
     fn separately(&self, values: &mut [FloatValue], member_len: usize) -> Vec<MemberError> {
         let n_members = self.members.len();
@@ -218,6 +227,13 @@ impl Run<'_, '_> {
             .enumerate()
             .filter_map(|(index, rows)| {
                 let (scenario, member) = (index / n_members, index % n_members);
+                if self.cancelled() {
+                    return Some(MemberError {
+                        scenario,
+                        member,
+                        error: RSCMError::Cancelled,
+                    });
+                }
                 let run = self.members.patch(member).and_then(|patch| {
                     let model = self
                         .template
@@ -275,6 +291,9 @@ impl Run<'_, '_> {
         let prefix = self.members.patch(member).and_then(|patch| {
             let mut model = self.template.instantiate(&self.scenarios[0], &patch)?;
             for _ in 0..shared {
+                if self.cancelled() {
+                    return Err(RSCMError::Cancelled);
+                }
                 model.try_step()?;
             }
             let states = model.saved_states()?;
@@ -284,10 +303,16 @@ impl Run<'_, '_> {
             Ok(prefix) => prefix,
             Err(error) => {
                 let message = error.to_string();
+                let cancelled = matches!(error, RSCMError::Cancelled);
                 let mut failed = vec![(0, error)];
-                failed.extend(
-                    (1..self.scenarios.len()).map(|s| (s, RSCMError::Error(message.clone()))),
-                );
+                failed.extend((1..self.scenarios.len()).map(|s| {
+                    let error = if cancelled {
+                        RSCMError::Cancelled
+                    } else {
+                        RSCMError::Error(message.clone())
+                    };
+                    (s, error)
+                }));
                 return failed;
             }
         };
@@ -315,10 +340,7 @@ impl Run<'_, '_> {
 
     /// Run `model` to the end and write each output's values into its row of `rows`.
     fn finish(&self, mut model: Model, rows: &mut [FloatValue]) -> RSCMResult<()> {
-        match self.end {
-            Some(end) => model.try_run_until(end)?,
-            None => model.try_run()?,
-        }
+        model.try_run_or_stop(self.end, || self.cancelled())?;
         let items = model.timeseries().items();
         let n_time = rows.len() / self.slots.len();
         for (&slot, row) in self.slots.iter().zip(rows.chunks_mut(n_time)) {
