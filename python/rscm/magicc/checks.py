@@ -14,9 +14,10 @@ Any other key is rejected as unknown, which catches misspellings.
 from __future__ import annotations
 
 import difflib
+from collections import ChainMap
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -621,8 +622,8 @@ def check_parameters(
     ``run`` holds the first and last run years.
     """
     known = {*read, *IGNORED_PARAMETERS, *UNSUPPORTED_PARAMETERS}
-    merged = {**unsupported_defaults, **read, **given}
-    context = Context(merged, *run)
+    maps = cast("list[dict[str, Any]]", [given, read, unsupported_defaults])
+    context = Context(ChainMap(*maps), *run)
     always = {key for key, rule in UNSUPPORTED_PARAMETERS.items() if rule.always}
     for key in sorted({*given, *always}):
         if key in UNSUPPORTED_PARAMETERS:

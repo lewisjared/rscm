@@ -22,7 +22,7 @@ import copy
 import json
 import numbers
 from collections import ChainMap
-from collections.abc import Collection
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -64,7 +64,7 @@ from rscm.names import prescribed as prescribed_input
 from rscm.validation import IssueKind, Validator
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Iterable, Sequence
 
     from numpy.typing import ArrayLike, NDArray
 
@@ -107,6 +107,7 @@ __all__ = [
     "prescribed_forcing",
     "reproduced_bugs",
     "resolve_scales",
+    "suspect_members",
     "translate_configuration",
     "translate_inputs",
     "v8_fgas_split",
@@ -1366,6 +1367,14 @@ def check_parameters(
     ``parameters`` resolves every key, ``given`` among them.
     ``run`` holds the first and last run years.
     """
+    _check_keys(validator, given, run)
+    resolved: ChainMap[str, Any] = ChainMap(cast("dict[str, Any]", parameters))
+    _check_values(validator, given, _defaults()["parameters"], resolved)
+
+
+def _check_keys(
+    validator: Validator, given: Mapping[str, Any], run: tuple[float, float]
+) -> None:
     defaults = _defaults()
     checks.check_parameters(
         validator,
@@ -1374,8 +1383,6 @@ def check_parameters(
         defaults.get("unsupported", {}),
         run,
     )
-    resolved: ChainMap[str, Any] = ChainMap(cast("dict[str, Any]", parameters))
-    _check_values(validator, given, defaults["parameters"], resolved)
 
 
 def _check_values(
@@ -1473,6 +1480,12 @@ BOX_AREAS = np.array([0.58, 0.42, 0.79, 0.21]) / 2.0
 
 _ZERO_MEAN = 1e-15
 
+_PATTERN_AGENTS = sorted(
+    {*CALCULATED_AGENTS.values(), *PRESCRIBED_AGENTS.values(), "tropoz", "dust"}
+    - set(COMPUTED_PATTERNS)
+)
+"""Agents whose ``rf_regions_<agent>`` pattern `_check_ranges` checks."""
+
 
 def _upper(value: Any) -> str:
     return str(value).strip().upper()
@@ -1549,13 +1562,7 @@ def _check_ranges(v: Validator, p: Mapping[str, Any]) -> None:
             f"{p['ch4_tautot_init']} must be shorter than the {non_oh:.4g} yr lifetime"
             " against the other sinks, or the OH lifetime is negative",
         )
-    agents = {
-        *CALCULATED_AGENTS.values(),
-        *PRESCRIBED_AGENTS.values(),
-        "tropoz",
-        "dust",
-    }
-    for agent in sorted(agents - set(COMPUTED_PATTERNS)):
+    for agent in _PATTERN_AGENTS:
         key = f"rf_regions_{agent}"
         if key not in p:
             continue
@@ -1579,6 +1586,160 @@ def _check_ranges(v: Validator, p: Mapping[str, Any]) -> None:
             f"{' in a hemisphere' if len(halves) > 1 else ''},"
             " so it cannot be normalised",
         )
+
+
+def suspect_members(
+    columns: Mapping[str, Sequence[Any]],
+    parameters: Mapping[str, Any],
+    run: tuple[float, float],
+) -> NDArray[np.bool_]:
+    """Return which members `check_parameters` may find issues in, never missing one.
+
+    ``columns`` holds each given key's value for every member,
+    ``parameters`` resolves every other key and ``run`` holds the first and last years.
+    Types, positive values and forcing patterns are checked a column at a time.
+    The other checks run once for each group of members
+    that agree on every given value those checks read.
+    So checking only the members returned finds every issue, much faster.
+    """
+    n = len(next(iter(columns.values()), ()))
+    defaults = _defaults()["parameters"]
+    suspect = np.zeros(n, dtype=np.bool_)
+    for key, column in columns.items():
+        if key in defaults:
+            suspect |= _mistyped(key, column, defaults)
+        if key in _COLUMN_CHECKS:
+            suspect |= _column_fails(_COLUMN_CHECKS[key], column)
+    pending = np.flatnonzero(~suspect)
+    while pending.size:
+        first = int(pending[0])
+        given = _Reads({key: column[first] for key, column in columns.items()})
+        v = Validator()
+        _check_keys(v, given, run)
+        p = ChainMap(cast("dict[str, Any]", given), cast("dict[str, Any]", parameters))
+        _check_choices(v, p)
+        _check_ranges(v, p)
+        same = np.ones(pending.size, dtype=np.bool_)
+        for key in given.read - _COLUMN_CHECKS.keys():
+            value = _identity(columns[key][first])
+            same &= [_identity(columns[key][i]) == value for i in pending.tolist()]
+        suspect[pending[same]] = bool(v.issues)
+        pending = pending[~same]
+    return suspect
+
+
+class _Reads(Mapping[str, Any]):
+    """A member's given values, recording the keys looked up."""
+
+    def __init__(self, values: dict[str, Any]) -> None:
+        self._values = values
+        self.read: set[str] = set()
+
+    def __getitem__(self, key: str) -> Any:
+        value = self._values[key]
+        self.read.add(key)
+        return value
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._values
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._values)
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+
+def _identity(value: Any) -> Any:
+    """Return a key equal for two values only if every check treats them alike."""
+    if isinstance(value, list | tuple):
+        return type(value), tuple(_identity(v) for v in value)
+    if isinstance(value, np.ndarray):
+        return type(value), value.dtype.str, value.shape, value.tobytes()
+    return type(value), repr(value)
+
+
+_PLAIN_NUMBERS = frozenset({bool, int, float})
+
+
+def _mistyped(
+    key: str, column: Sequence[Any], defaults: Mapping[str, Any]
+) -> NDArray[np.bool_]:
+    """Return which members `_check_types` finds issues in for ``key``."""
+    default = defaults[key]
+    plain = (
+        not isinstance(default, str)
+        and not (isinstance(default, list) and isinstance(default[0], str))
+        and (
+            all(
+                type(row) in (list, tuple) and set(map(type, row)) <= _PLAIN_NUMBERS
+                for row in column
+            )
+            if isinstance(default, list)
+            else set(map(type, column)) <= _PLAIN_NUMBERS
+        )
+    )
+    if plain:
+        try:
+            values = np.asarray(column, dtype=np.float64)
+        except (ValueError, OverflowError):
+            pass
+        else:
+            bad = np.zeros(len(column), dtype=np.bool_)
+            if _is_year(key):
+                return bad
+            bad |= ~np.isfinite(values.reshape(len(column), -1)).all(axis=1)
+            if key in SWITCHES:
+                bad |= (values != 0) & (values != 1)
+            return bad
+    return np.array(
+        [bool(_check_types(Validator(), {key: value}, defaults)) for value in column],
+        dtype=np.bool_,
+    )
+
+
+def _column_fails(
+    check: Callable[[NDArray[np.float64]], NDArray[np.bool_]], column: Sequence[Any]
+) -> NDArray[np.bool_]:
+    try:
+        fails = check(np.asarray(column, dtype=np.float64))
+    except (TypeError, ValueError, OverflowError):
+        fails = None
+    if fails is None or fails.shape != (len(column),):
+        return np.ones(len(column), dtype=np.bool_)
+    return fails
+
+
+def _not_positive(values: NDArray[np.float64]) -> NDArray[np.bool_]:
+    return ~(values > 0.0)
+
+
+def _unnormalisable(
+    hemispheric: bool,
+) -> Callable[[NDArray[np.float64]], NDArray[np.bool_]]:
+    def check(patterns: NDArray[np.float64]) -> NDArray[np.bool_]:
+        if patterns.shape[1:] != (4,):
+            return np.ones(len(patterns), dtype=np.bool_)
+        weighted = patterns * BOX_AREAS
+        halves = (weighted[:, :2], weighted[:, 2:]) if hemispheric else (weighted,)
+        # Twice the threshold, so the order of summation cannot hide a member.
+        zero = np.any([np.abs(h.sum(axis=1)) <= 2 * _ZERO_MEAN for h in halves], axis=0)
+        return ~np.isfinite(patterns).all(axis=1) | zero
+
+    return check
+
+
+_COLUMN_CHECKS: dict[str, Callable[[NDArray[np.float64]], NDArray[np.bool_]]] = {
+    **{key: _not_positive for key in POSITIVE_PARAMETERS if key != "ch4_tautot_init"},
+    **{
+        f"rf_regions_{agent}": _unnormalisable(agent in HEMISPHERIC_PATTERNS)
+        for agent in _PATTERN_AGENTS
+    },
+}
+"""Checks in `_check_ranges` of keys no other check reads, run on a column at once.
+
+Each returns which members may fail, from an array of the key's values.
+"""
 
 
 def _check_files(
