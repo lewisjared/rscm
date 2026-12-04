@@ -211,3 +211,25 @@ def test_to_xarray_labels_every_axis(scenarios, time_axis):
         array.sel(scenario="high", member=1, variable=DEEP).values,
         result.values[1, 1, 1],
     )
+
+
+def test_result_records_the_version_and_adapter(scenarios, time_axis):
+    result = run(scenarios, time_axis)
+    assert result.rscm_version == rscm.__version__
+    assert result.adapter == "test_runners.TwoLayer"
+
+
+def test_a_module_adapter_is_named_by_its_module():
+    from rscm.magicc import magicc7  # noqa: PLC0415
+    from rscm.runners import _adapter_name  # noqa: PLC0415
+
+    assert _adapter_name(magicc7) == "rscm.magicc.magicc7"
+
+
+def test_to_xarray_carries_the_version_and_adapter(scenarios, time_axis):
+    pytest.importorskip("xarray")
+    result = run(scenarios, time_axis)
+    assert result.to_xarray().attrs == {
+        "rscm_version": rscm.__version__,
+        "adapter": "test_runners.TwoLayer",
+    }

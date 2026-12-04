@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pytest
 
+import rscm
 from rscm.core import TimeAxis
 from rscm.fair import ensemble, naming, read_calibration, run_ensemble
 
@@ -86,6 +87,10 @@ def test_calibrated_members_share_a_structure(groups: list[list[Hashable]]) -> N
 
     assert groups == [members, ["concentration"]]
     assert not np.isnan(result.temperature.values).any()
+    assert result.attrs == {
+        "rscm_version": rscm.__version__,
+        "adapter": "rscm.fair.adapter",
+    }
 
 
 def test_zero_coefficient_has_its_own_structure(groups: list[list[Hashable]]) -> None:

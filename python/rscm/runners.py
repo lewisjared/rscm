@@ -22,10 +22,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+import rscm
 from rscm.core import ParameterKind, Patch, PrescribedLayout, ThreadPool
 from rscm.core import run_ensemble as _run_ensemble
 from rscm.interop import _xarray
@@ -146,12 +148,22 @@ class EnsembleResult:
     """Each failed member as ``(scenario, member, message)``, by label."""
     groups: int
     """How many specs were compiled, one per distinct set of Structure values."""
+    rscm_version: str
+    """The version of rscm that ran the ensemble."""
+    adapter: str
+    """The adapter's import path, such as ``rscm.magicc.magicc7``."""
+
+    @property
+    def attrs(self) -> dict[str, str]:
+        """The provenance every export carries: ``rscm_version`` and ``adapter``."""
+        return {"rscm_version": self.rscm_version, "adapter": self.adapter}
 
     def to_xarray(self) -> xr.DataArray:
         """Return the values as a `DataArray`, with a ``unit`` coordinate.
 
         The dims are ``scenario``, ``member``, ``variable`` and ``time``,
         and ``unit`` is on ``variable``.
+        Its attrs are the result's `attrs`.
 
         Raises `ImportError` if xarray is not installed.
         """
@@ -166,6 +178,7 @@ class EnsembleResult:
                 "unit": ("variable", self.units),
                 "time": self.time,
             },
+            attrs=self.attrs,
         )
 
 
@@ -299,6 +312,8 @@ def run_ensemble(  # noqa: PLR0913
         time=time,
         errors=[(names[s], labels[m], msg) for s, m, msg in sorted(errors)],
         groups=len(runs),
+        rscm_version=rscm.__version__,
+        adapter=_adapter_name(adapter),
     )
 
 
@@ -352,6 +367,14 @@ def _compile_one(
         compiled.scenarios["scenario"],
         adapter.parameters(compiled.spec),
     )
+
+
+def _adapter_name(adapter: Adapter) -> str:
+    """Return the import path of an adapter's module, or of its class."""
+    if isinstance(adapter, ModuleType):
+        return adapter.__name__
+    kind = type(adapter)
+    return f"{kind.__module__}.{kind.__qualname__}"
 
 
 def _structure_columns(space: ParameterSpace, table: Table) -> list[str]:
