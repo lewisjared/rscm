@@ -452,17 +452,31 @@ impl Model {
     /// Run to completion, returning the first component or output error.
     /// As with `try_step`, discard the model after a failed run.
     pub fn try_run(&mut self) -> RSCMResult<()> {
-        while self.time_index + 1 < self.time_axis.len() {
-            self.try_step()?;
-        }
-        Ok(())
+        self.try_run_or_stop(None, || false)
     }
 
     /// Run until every value at times up to `end` is computed, returning the first error.
     ///
     /// Stops one step past `end`, so storage at later times may be partly filled.
     pub fn try_run_until(&mut self, end: Time) -> RSCMResult<()> {
-        while self.time_index + 1 < self.time_axis.len() && self.current_time() <= end {
+        self.try_run_or_stop(Some(end), || false)
+    }
+
+    /// Run as [`Self::try_run_until`] does, or to the end for `None`,
+    /// asking `stop` before each step and failing with [`RSCMError::Cancelled`] once it returns true.
+    ///
+    /// A stopped model is at a step boundary, so running it again carries on where it stopped.
+    pub fn try_run_or_stop(
+        &mut self,
+        end: Option<Time>,
+        mut stop: impl FnMut() -> bool,
+    ) -> RSCMResult<()> {
+        while self.time_index + 1 < self.time_axis.len()
+            && end.is_none_or(|end| self.current_time() <= end)
+        {
+            if stop() {
+                return Err(RSCMError::Cancelled);
+            }
             self.try_step()?;
         }
         Ok(())

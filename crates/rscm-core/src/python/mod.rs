@@ -92,6 +92,7 @@ use pyo3::{pymodule, wrap_pymodule, Bound, PyResult};
 
 mod component;
 mod example_component;
+mod interrupt;
 mod model;
 pub mod names;
 pub mod parameter_space;
@@ -147,6 +148,7 @@ pub fn core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(model::py_build_models, m)?)?;
     m.add_function(wrap_pyfunction!(model::py_run_models, m)?)?;
     m.add_class::<pool::PyThreadPool>()?;
+    m.add_class::<interrupt::PyCancellation>()?;
     pool::register_shutdown(m)?;
 
     // Schema types (for variable definitions and aggregates)

@@ -1444,6 +1444,24 @@ class EnsembleOutput:
         """Each failed member as ``(scenario, member, message)``, in that order."""
 
 @final
+class Cancellation:
+    """
+    A flag that stops a [run_ensemble][] call between steps once set, from any thread.
+
+    Ctrl-C stops a call on the main thread without one.
+    Signals reach only the main thread,
+    so a call on another thread needs this to be stopped.
+    """
+
+    def __init__(self) -> None:
+        """Make a flag that is not set."""
+    def cancel(self) -> None:
+        """Stop every run given this flag at its next step."""
+    @property
+    def cancelled(self) -> bool:
+        """Whether `cancel` has been called."""
+
+@final
 class ThreadPool:
     """
     A thread pool for building and running models, built once and reused across calls.
@@ -1535,6 +1553,7 @@ def run_ensemble(
     n_threads: int | None = None,
     pool: ThreadPool | None = None,
     share_history: bool = False,
+    cancel: Cancellation | None = None,
 ) -> EnsembleOutput:
     """
     Run every pair of scenarios and patches of a template in parallel.
@@ -1566,6 +1585,8 @@ def run_ensemble(
         The results are the same, bitwise, unless a component reads prescribed data
         more than a step ahead, its initialise hook reads data past those steps,
         or its state holds a non-finite float that its serialisation does not keep.
+    cancel
+        Flag that stops the run once set.
 
     Raises
     ------
@@ -1574,4 +1595,6 @@ def run_ensemble(
         the template does not store an output, naming each with suggestions,
         another template prepared a scenario,
         or both ``n_threads`` and ``pool`` are given.
+    RuntimeError
+        If ``cancel`` was set.
     """
