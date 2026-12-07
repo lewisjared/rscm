@@ -28,6 +28,10 @@ N_STEPS = 500_000
 AXIS = TimeAxis.from_values(np.arange(0.0, N_STEPS))
 TEMPERATURE = "Surface Air Temperature Change"
 DEEP = "Ocean Temperature|Layer 2"
+# Windows has no signal.pthread_kill to send SIGINT to the main thread.
+needs_pthread_kill = pytest.mark.skipif(
+    not hasattr(signal, "pthread_kill"), reason="needs signal.pthread_kill"
+)
 
 
 def two_layer(lambda0: float = 1.0):
@@ -123,6 +127,7 @@ def interrupted(run, *, start_in=None) -> float:
 PROMPT = 1.0
 
 
+@needs_pthread_kill
 def test_model_run_stops():
     model = builder().build()
 
@@ -130,6 +135,7 @@ def test_model_run_stops():
     assert not model.finished()
 
 
+@needs_pthread_kill
 def test_run_models_stops():
     models = [builder().build() for _ in range(3)]
 
@@ -137,6 +143,7 @@ def test_run_models_stops():
     assert not any(model.finished() for model in models)
 
 
+@needs_pthread_kill
 def test_run_ensemble_stops():
     template = builder().compile()
     scenario = template.prepare(forcing())
@@ -149,6 +156,7 @@ def test_run_ensemble_stops():
     assert elapsed < PROMPT
 
 
+@needs_pthread_kill
 def test_the_adapter_runner_stops_every_group():
     scenarios = {"low": (AXIS, 0.5), "high": (AXIS, 2.0)}
 
