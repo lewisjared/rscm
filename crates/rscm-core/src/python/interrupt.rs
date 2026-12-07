@@ -14,9 +14,6 @@ use std::time::{Duration, Instant};
 /// How long a signal can wait before a run notices it.
 const POLL: Duration = Duration::from_millis(50);
 
-/// Steps between clock reads in `run_interruptible`, so the clock costs nothing next to a step.
-const CLOCK_EVERY: u32 = 16;
-
 /// Whether this is the thread Python runs signal handlers on.
 fn on_main_thread(py: Python<'_>) -> PyResult<bool> {
     let threading = py.import("threading")?;
@@ -117,14 +114,9 @@ pub(crate) fn run_interruptible(py: Python<'_>, model: &mut Model) -> PyResult<(
         return py.detach(|| model.try_run()).map_err(PyErr::from);
     }
     let mut next = Instant::now() + POLL;
-    let mut steps: u32 = 0;
     let mut interrupt = None;
     let result = py.detach(|| {
         model.try_run_or_stop(None, || {
-            steps = steps.wrapping_add(1);
-            if !steps.is_multiple_of(CLOCK_EVERY) {
-                return false;
-            }
             let now = Instant::now();
             if now < next {
                 return false;

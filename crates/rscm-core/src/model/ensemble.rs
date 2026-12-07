@@ -288,6 +288,11 @@ impl Run<'_, '_> {
         shared: usize,
         rows: Vec<&mut [FloatValue]>,
     ) -> Vec<(usize, RSCMError)> {
+        if self.cancelled() {
+            return (0..self.scenarios.len())
+                .map(|s| (s, RSCMError::Cancelled))
+                .collect();
+        }
         let prefix = self.members.patch(member).and_then(|patch| {
             let mut model = self.template.instantiate(&self.scenarios[0], &patch)?;
             for _ in 0..shared {
@@ -323,6 +328,9 @@ impl Run<'_, '_> {
         let mut failed: Vec<(usize, RSCMError)> = others
             .into_par_iter()
             .filter_map(|(index, rows)| {
+                if self.cancelled() {
+                    return Some((index, RSCMError::Cancelled));
+                }
                 self.template
                     .instantiate(&self.scenarios[index], &patch)
                     .and_then(|model| model.continue_from(&prefix, &states))
