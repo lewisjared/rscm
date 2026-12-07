@@ -710,6 +710,13 @@ impl ClimateUDEB {
             // Set ground temps equal to land temps to avoid artificial initial flux
             state.ground_temperatures[0] = state.land_temperatures[0];
             state.ground_temperatures[1] = state.land_temperatures[1];
+            state.magicc7_ocean_heat_content = self.magicc7_ocean_heat_content(
+                state,
+                [
+                    prev_temp.get(FourBoxRegion::NorthernOcean),
+                    prev_temp.get(FourBoxRegion::SouthernOcean),
+                ],
+            );
         }
 
         let start_ground_heat = self.magicc7_ground_heat_content(state);
@@ -1473,6 +1480,34 @@ mod tests {
         }
         assert_eq!(uptake[0], 0.0);
         assert!(uptake[1] > 0.0, "{uptake:?}");
+    }
+
+    #[test]
+    fn magicc7_heat_uptake_starts_from_warm_start_heat() {
+        use rscm_core::timeseries_collection::TimeseriesData;
+
+        let component = default_component();
+        let mut items = yearly_items([0.0; 4]);
+        let TimeseriesData::FourBox(temperature) = &items[1].data else {
+            panic!("expected four-box temperature");
+        };
+        items[1].data = TimeseriesData::FourBox(GridTimeseries::new(
+            Array2::from_elem((4, 4), 1.0),
+            temperature.time_axis(),
+            temperature.grid().clone(),
+            "K".to_string(),
+            temperature.interpolation_strategy().clone(),
+        ));
+        let mut state = component.initial_state();
+        let input_state = InputState::build(items.iter().collect(), 2000.0);
+        let out = component
+            .solve_with_state(2000.0, 2001.0, &input_state, &mut state)
+            .unwrap();
+        let StateValue::Scalar(uptake) = out["MAGICC7 Heat Uptake"] else {
+            panic!("expected scalar");
+        };
+        // A warm ocean with no forcing loses heat, so the start's heat is not counted as uptake.
+        assert!(uptake < 0.0, "{uptake}");
     }
 
     #[test]
