@@ -4,8 +4,8 @@ use crate::component::{Component, InputState, OutputState, VariableDefinition};
 use crate::errors::{RSCMError, RSCMResult};
 use crate::interpolate::strategies::{InterpolationStrategy, PreviousStrategy};
 use crate::model::{
-    run_ensemble, run_members, EnsembleOptions, Members, ModelBuilder, Parameter, ParameterKind,
-    ParameterSpace, Patch, Pool, Scenario, Template,
+    run_ensemble, run_members, Cancel, EnsembleOptions, Members, ModelBuilder, Parameter,
+    ParameterKind, ParameterSpace, Patch, Pool, Scenario, Template,
 };
 use crate::spatial::ScalarGrid;
 use crate::state::{FourBoxSlice, StateValue};
@@ -346,7 +346,7 @@ fn a_table_of_members_needs_its_own_template() {
     assert!(err.contains("another template"), "{err}");
 }
 
-fn share_history() -> EnsembleOptions {
+fn share_history() -> EnsembleOptions<'static> {
     EnsembleOptions {
         share_history: true,
         ..Default::default()
@@ -400,7 +400,11 @@ fn sharing_history_of_a_table_up_to_an_end_matches_running_each_member() {
     };
     let pool = Pool::new(Some(2)).unwrap();
     let run = |share_history, end| {
-        let options = EnsembleOptions { end, share_history };
+        let options = EnsembleOptions {
+            end,
+            share_history,
+            cancel: None,
+        };
         run_members(&template, &scenarios, table, &outputs(), &pool, options).unwrap()
     };
 
@@ -447,5 +451,35 @@ fn sharing_history_fails_every_scenario_of_a_member_failing_in_the_shared_steps(
             bits(member.iter().copied()),
             sequential(&template, &scenarios[s], &patches[0])
         );
+    }
+}
+
+#[test]
+fn a_cancelled_ensemble_fails_every_member() {
+    let template = template();
+    // Scenarios that agree on their first steps, so sharing history runs them once.
+    let scenarios = diverging_scenarios(&template, &[1.0, 2.0]);
+    let patches = patches();
+    let cancel = Cancel::default();
+    cancel.cancel();
+    for share_history in [false, true] {
+        let output = run_members(
+            &template,
+            &scenarios,
+            Members::Patches(&patches),
+            &outputs(),
+            &Pool::new(Some(2)).unwrap(),
+            EnsembleOptions {
+                share_history,
+                cancel: Some(&cancel),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(output.errors.len(), scenarios.len() * patches.len());
+        assert!(output
+            .errors
+            .iter()
+            .all(|e| matches!(e.error, RSCMError::Cancelled)));
     }
 }

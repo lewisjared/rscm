@@ -12,6 +12,10 @@ pub enum RSCMError {
     #[error("{0}")]
     Interrupt(pyo3::PyErr),
 
+    /// A run stopped between steps because its [`Cancel`](crate::model::Cancel) was set.
+    #[error("The run was cancelled")]
+    Cancelled,
+
     #[error("Extrapolation is not allowed. Target={0}, {1} interpolation range={2}")]
     ExtrapolationNotAllowed(f32, String, f32),
 

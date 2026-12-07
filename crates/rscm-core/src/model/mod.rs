@@ -40,7 +40,7 @@ pub use ensemble::{
     run_ensemble, run_members, EnsembleOptions, EnsembleOutput, MemberError, Members,
 };
 pub use initialise::InitialValues;
-pub use parallel::{build_models, run_models, Pool};
+pub use parallel::{build_models, run_models, Cancel, Pool};
 pub use parameters::{Parameter, ParameterKind, ParameterSpace, ParameterTarget, Patcher};
 pub use plan::{
     resolve_standalone, Conversion, GridConversion, Read, Step, StepPlan, UnitConversion, Write,
