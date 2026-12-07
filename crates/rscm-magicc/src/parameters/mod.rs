@@ -25,6 +25,7 @@ pub use ch4_oxidation::CH4OxidationParameters;
 pub use climate_udeb::{
     ClimateUDEBParameters, EfficacyMethod, OceanTemperatureProfile, SubannualForcing, CP_SEAWATER,
     DIFFUSIVITY_CM2S_TO_M2YR, EARTH_SURFACE_AREA, RHO_SEAWATER, SECONDS_PER_YEAR,
+    WATT_YEAR_PER_M2_TO_1E22_J,
 };
 pub use co2_budget::CO2BudgetParameters;
 pub use forcing_aggregation::{

@@ -147,6 +147,8 @@ fn climate_udeb_names() {
             EQUILIBRIUM_CLIMATE_SENSITIVITY,
             ERF,
             HEAT_UPTAKE,
+            MAGICC7_HEAT_UPTAKE,
+            MAGICC7_OCEAN_HEAT_CONTENT,
             OCEAN_HEAT_CONTENT,
             SEA_SURFACE_TEMPERATURE,
             SURFACE_AIR_TEMPERATURE_CHANGE,

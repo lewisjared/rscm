@@ -102,6 +102,13 @@ pub struct ClimateUDEBState {
     /// Cumulative sea level rise from thermal expansion (mm).
     #[serde(default)]
     pub thermal_expansion: FloatValue,
+
+    /// MAGICC7's ocean heat content at the start of the step (1e22 J).
+    /// No default: a record without it would restore with a zero baseline.
+    pub magicc7_ocean_heat_content: FloatValue,
+
+    /// MAGICC7's ground heat content at the start of the previous step (1e22 J).
+    pub magicc7_ground_heat_content: FloatValue,
 }
 
 fn default_initial_polar_sinking_temperature() -> FloatValue {
@@ -160,6 +167,8 @@ impl ClimateUDEBState {
             initial_polar_sinking_temperature: t_polar,
             initial_mixed_layer_temperature: t_mix,
             thermal_expansion: 0.0,
+            magicc7_ocean_heat_content: 0.0,
+            magicc7_ground_heat_content: 0.0,
         }
     }
 }
@@ -189,4 +198,19 @@ pub struct OceanAreaFactors {
     /// Area factor for entrainment (polar sinking): `(A(z_top) - A(z_bottom)) / A(z_avg)`.
     /// Matches MAGICC7 `AREAFACTOR_DIFFFLOW`.
     pub af_diff: [Vec<FloatValue>; 2],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_without_magicc7_heat_baselines_is_rejected() {
+        for field in ["magicc7_ocean_heat_content", "magicc7_ground_heat_content"] {
+            let mut value = serde_json::to_value(ClimateUDEBState::default()).unwrap();
+            value.as_object_mut().unwrap().remove(field);
+            let error = serde_json::from_value::<ClimateUDEBState>(value).unwrap_err();
+            assert!(error.to_string().contains(field), "{error}");
+        }
+    }
 }

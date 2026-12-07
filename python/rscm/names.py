@@ -22,6 +22,8 @@ from rscm._lib.core.names import (
     ATMOSPHERIC_CONCENTRATIONS,
     EMISSIONS,
     ERF,
+    MAGICC7_HEAT_UPTAKE,
+    MAGICC7_OCEAN_HEAT_CONTENT,
     OCEAN_TEMPERATURE,
     SURFACE_AIR_TEMPERATURE_CHANGE,
 )
@@ -111,7 +113,12 @@ _FORCING_OUT = {
     "Ozone|Tropospheric": "Tropospheric Ozone",
 }
 
-_NAMES_IN = {"Surface Temperature": SURFACE_AIR_TEMPERATURE_CHANGE}
+_NAMES_IN = {
+    "Surface Temperature": SURFACE_AIR_TEMPERATURE_CHANGE,
+    # MAGICC7 defines both differently from RSCM's own variables of these names.
+    "Heat Content|Ocean": MAGICC7_OCEAN_HEAT_CONTENT,
+    "Heat Uptake": MAGICC7_HEAT_UPTAKE,
+}
 _NAMES_OUT = {v: k for k, v in _NAMES_IN.items()}
 
 # RCMIP groups halocarbons, as in `Emissions|F-Gases|PFC|CF4`.
@@ -142,7 +149,7 @@ def convert_variable_name(
     Convert a variable name between naming conventions.
 
     Translates sector labels (`MAGICC AFOLU` and `Biosphere`),
-    species tokens (`HFC4310` and `HFC4310mee`), the temperature name
+    species tokens (`HFC4310` and `HFC4310mee`), the temperature and heat names
     and the forcing agents whose names differ.
     Names that need no translation come back unchanged.
 

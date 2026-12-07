@@ -27,6 +27,8 @@ and the slow response of the deep ocean.
 - **Status**: Implemented. See the [status table](README.md#rscm-implementation-status).
 - **Tests**:
   - `tests/regression/test_full_run.py::test_climate` drives `ClimateUDEB` with MAGICC7's own box forcing.
+  - `tests/regression/test_full_run.py::test_default_run` and `test_concentration_driven_run`
+    also compare the MAGICC7 heat content and heat uptake.
   - `tests/regression/test_full_run.py::test_coupled_run` runs the coupled chain,
     with variants on equilibrium climate sensitivity, upwelling, diffusivity, ocean geometry, ground heat,
     inter-hemispheric exchange, feedback and efficacy.
@@ -343,6 +345,56 @@ $$
 $K_{lg}$ is `CORE_HEATXCHANGE_LANDGROUND` and $d_{eff}$ is `CORE_LANDHC_EFFTHICKNESS` (m).
 It is stepped by forward Euler from the previous substep's land temperature.
 
+### Heat content and heat uptake
+
+`ClimateUDEB` writes heat content and heat uptake under two definitions.
+RSCM's own follow the energy balance and agree with FaIR's.
+The MAGICC7 ones reproduce MAGICC7's `Heat Content|Ocean` and `Heat Uptake` outputs,
+so RSCM compares with them directly.
+
+| Quantity     | RSCM variable                | MAGICC7 variable             | MAGICC7 output, Fortran variable                    |
+| ------------ | ---------------------------- | ---------------------------- | --------------------------------------------------- |
+| Heat content | `Ocean Heat Content` (J)     | `MAGICC7 Ocean Heat Content` (J) | `Heat Content\|Ocean`, `DAT_HEATCONTENT_AGGREG(4)` |
+| Heat uptake  | `Heat Uptake` (W m⁻²)        | `MAGICC7 Heat Uptake` (W m⁻²)    | `Heat Uptake`, `DAT_HEATUPTK_EARTH`                |
+
+`Ocean Heat Content` sums each hemisphere's layer warming over its whole ocean area,
+with SI constants and the Earth's surface area $A_E = 5.101 \times 10^{14}$ m²:
+
+$$
+H = \rho\, c_p \sum_{h} \frac{A_E}{2} (1 - f_{l,h}) \sum_{l} d_l\, T_{h,l}
+$$
+
+`MAGICC7 Ocean Heat Content` follows MAGICC7's layer sum, in $10^{22}$ J before conversion to J.
+Each layer's warming is the mean of the hemispheres weighted by ocean fraction $f_{o,h}$ (of the globe)
+and the layer's mean relative area $a_{h,l}$,
+and the layer counts the mean area of the two hemispheres:
+
+$$
+H_{M} = \sum_{l} d_l\, \bar T_l\, C\, (f_{o,1} + f_{o,2})\, k\, \frac{a_{1,l} + a_{2,l}}{2}
++ \sum_{h} a_{h}(z_{mix})\, w_h\, T_{o,h}\, r\, C\, f_{o,h}\, k,
+\qquad
+\bar T_l = \frac{\sum_h f_{o,h}\, a_{h,l}\, T_{h,l}}{\sum_h f_{o,h}\, a_{h,l}}
+$$
+
+$C$ is the heat capacity per metre in W yr m⁻³ K⁻¹ and $k = 5.101 \times 0.315576$
+converts W yr m⁻² over the globe to $10^{22}$ J.
+The second term is the heat in the polar sinking water,
+from the area at the bottom of the mixed layer, the upwelling rate $w_h$,
+the ocean box air temperature $T_{o,h}$ and the polar sinking ratio $r$.
+MAGICC7 stops the sum 5000 m below the mixed layer, which the 50 default layers do not reach.
+Its El Niño box term is left out, because RSCM does not implement El Niño variability
+and rejects `CORE_ELNINO_APPLY = 1`.
+The area factors make `MAGICC7 Ocean Heat Content` 12% to 19% lower than `Ocean Heat Content` in the default run.
+
+`Heat Uptake` is the energy imbalance at the end of the step, the forcing less the climate feedback.
+`MAGICC7 Heat Uptake` is the change in `MAGICC7 Ocean Heat Content` over the step
+plus the change in ground heat content, each divided by $k$ and by the duration it spans.
+The ground heat content is $\sum_h T_{g,h}\, f_{l,h}\, C\, d_{eff}\, k$ with $f_{l,h}$ of the globe.
+MAGICC7 differences the ground heat backwards, so the step adds the ground heat change of the previous step.
+It is an average over the step, stored at the step's start as MAGICC7 labels it.
+MAGICC7 replaces the ocean part of its last two years with that of the third-last year,
+which RSCM does not reproduce.
+
 ## State variables
 
 | Variable                        | Fortran name                        | Unit   | Initial value                 |
@@ -387,6 +439,8 @@ It is stepped by forward Euler from the previous substep's land temperature.
 `Heat Uptake`, `Ocean Heat Content`, `Sea Surface Temperature` and `Equilibrium Climate Sensitivity`.
 `Ocean Heat Content` is the global integral in J,
 over both hemispheres' ocean area (Earth surface area 5.101 × 10¹⁴ m²).
+It also writes `MAGICC7 Ocean Heat Content` and `MAGICC7 Heat Uptake`,
+the same quantities as MAGICC7 defines them (see [Heat content and heat uptake](#heat-content-and-heat-uptake)).
 With `thermal_expansion` set it also writes `Annual Mean Surface Air Temperature Change` for `SeaLevelRise`.
 
 ## Parameters

@@ -39,6 +39,8 @@ from rscm.names import (
     ERF_ANTHROPOGENIC,
     ERF_GREENHOUSE_GASES,
     LIFETIME_CH4_OH,
+    MAGICC7_HEAT_UPTAKE,
+    MAGICC7_OCEAN_HEAT_CONTENT,
     SECTORS,
     SURFACE_AIR_TEMPERATURE_CHANGE,
 )
@@ -454,7 +456,7 @@ def test_default_run():
 
 
 def _assert_diagnostics(model, run):
-    """The N2O lifetime, CH4 inverse emissions and ocean surface pCO2.
+    """The N2O lifetime, CH4 inverse emissions, ocean surface pCO2 and MAGICC7 heat.
 
     MAGICC7 writes them only when asked.
     """
@@ -469,6 +471,16 @@ def _assert_diagnostics(model, run):
     full_run.assert_close(
         full_run.output(model, "Ocean Surface Partial Pressure|CO2")[1:],
         run.series("PCO2S_CONC")[1:],
+    )
+    # MAGICC7 writes heat content in 1e22 J
+    full_run.assert_close(
+        full_run.output(model, MAGICC7_OCEAN_HEAT_CONTENT)[:-1],
+        run.series(MAGICC7_OCEAN_HEAT_CONTENT)[:-1] * 1e22,
+    )
+    # MAGICC7 copies its third-last year's ocean heat uptake into the last two
+    full_run.assert_close(
+        full_run.output(model, MAGICC7_HEAT_UPTAKE)[:-2],
+        run.series(MAGICC7_HEAT_UPTAKE)[:-2],
     )
 
 

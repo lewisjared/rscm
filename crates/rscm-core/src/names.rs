@@ -44,6 +44,10 @@ names! {
     HEAT_UPTAKE = "Heat Uptake";
     /// Global ocean heat content anomaly.
     OCEAN_HEAT_CONTENT = "Ocean Heat Content";
+    /// Ocean heat content as MAGICC7 sums it, to compare with its `Heat Content|Ocean`.
+    MAGICC7_OCEAN_HEAT_CONTENT = "MAGICC7 Ocean Heat Content";
+    /// Heat uptake as MAGICC7 derives it, to compare with its `Heat Uptake`.
+    MAGICC7_HEAT_UPTAKE = "MAGICC7 Heat Uptake";
     /// Top of atmosphere energy imbalance.
     NET_ENERGY_IMBALANCE = "Net Energy Imbalance";
     /// Equilibrium climate sensitivity.
