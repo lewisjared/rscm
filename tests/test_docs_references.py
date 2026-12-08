@@ -12,7 +12,7 @@ ALLOWED = {
 }
 
 # History, not documentation of the current API.
-EXCLUDED = ("plans/", "changelog.md")
+EXCLUDED = ("changelog.md",)
 PATH_PREFIXES = ("tests/", "python/", "crates/", "scripts/", "docs/", "changelog/")
 PYTHON_NAME = re.compile(r"rscm(\.[A-Za-z_][A-Za-z0-9_]*)+")
 SPAN = re.compile(r"`([^`\n]+)`")

@@ -29,7 +29,7 @@ NOT_COVERED = {
 }
 
 # History, not documentation of the current API.
-EXCLUDED = ("plans/", "changelog.md")
+EXCLUDED = ("changelog.md",)
 
 SKIP = re.compile(r"<!--\s*docs-test:\s*skip\b")
 
