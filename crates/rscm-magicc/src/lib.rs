@@ -6,7 +6,7 @@
 //! # Module Organisation
 //!
 //! Components are organised by domain:
-//! - `forcing`: Radiative forcing calculations (ozone, aerosol)
+//! - `forcing`: Radiative forcing calculations (GHG, ozone, nitrate and cloud, aggregation)
 //! - `chemistry`: Atmospheric chemistry (CH4, N2O, halocarbons)
 //! - `climate`: Climate response (UDEB energy balance model)
 //! - `carbon`: Carbon cycle (terrestrial, ocean, CO2 budget)

@@ -2755,6 +2755,7 @@ xarray = [
 dev = [
     { name = "bump-my-version" },
     { name = "fair" },
+    { name = "matplotlib" },
     { name = "maturin" },
     { name = "mypy" },
     { name = "notebook" },
@@ -2805,6 +2806,7 @@ provides-extras = ["fair", "xarray"]
 dev = [
     { name = "bump-my-version", specifier = ">=0.26.1" },
     { name = "fair", specifier = ">=2.2.5,<2.3" },
+    { name = "matplotlib", specifier = ">=3.11" },
     { name = "maturin" },
     { name = "mypy", specifier = ">=1.14.0" },
     { name = "notebook", specifier = ">=7.2.2" },

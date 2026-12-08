@@ -5,24 +5,10 @@ Parameter calibration and uncertainty quantification for reduced-complexity clim
 ## Features
 
 - **Prior distributions**: Uniform, Normal, LogNormal, Bound wrappers
-- **Point estimation**: Optimisation-based parameter estimation (planned)
-- **Bayesian inference**: Ensemble MCMC sampling (planned)
-- **Parallel execution**: Multi-core model evaluation via rayon (planned)
-- **Diagnostics**: Convergence checks (Gelman-Rubin, ESS) (planned)
-
-## Current Status
-
-**Implemented**:
-
-- Distribution trait with sampling and log-PDF evaluation
-- Core distributions: Uniform, Normal, LogNormal
-- Bound<D> wrapper for constraining any distribution
-
-**In Progress**:
-
-- ParameterSet for managing parameter collections
-- Target observations and likelihood functions
-- Ensemble sampler implementation
+- **Point estimation**: Optimisation-based parameter estimation
+- **Bayesian inference**: Ensemble MCMC sampling
+- **Parallel execution**: Multi-core model evaluation via rayon
+- **Diagnostics**: Convergence checks (Gelman-Rubin, ESS)
 
 ## Usage
 

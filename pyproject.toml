@@ -69,6 +69,7 @@ dev = [
     "pyarrow>=23.0.0",
     "fair>=2.2.5,<2.3",
     "xarray",
+    "matplotlib>=3.11",
 ]
 
 # Regenerating MAGICC fixtures (scripts/regression) and ad hoc analysis.

@@ -7,9 +7,6 @@ to simulate global temperature response to radiative forcing.
 
 ## Installation
 
-Add this to your `Cargo.toml`
-
-```toml
-[dependencies]
-rscm-two-layer = "0.3"
+```bash
+cargo add rscm-two-layer
 ```

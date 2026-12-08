@@ -1446,8 +1446,9 @@ class EnsembleOutput:
 @final
 class Cancellation:
     """
-    A flag that stops a [run_ensemble][] call between steps once set, from any thread.
+    A flag that stops a [run_ensemble][rscm.core.run_ensemble] call.
 
+    Setting it from any thread stops the call between steps.
     Ctrl-C stops a call on the main thread without one.
     Signals reach only the main thread,
     so a call on another thread needs this to be stopped.
@@ -1466,7 +1467,8 @@ class ThreadPool:
     """
     A thread pool for building and running models, built once and reused across calls.
 
-    Pass it as ``pool`` to [build_models][], [run_models][] and [run_ensemble][]
+    Pass it as ``pool`` to [build_models][], [run_models][]
+    and [run_ensemble][rscm.core.run_ensemble]
     to avoid starting new threads on every call.
     """
 

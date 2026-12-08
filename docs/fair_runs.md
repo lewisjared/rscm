@@ -185,6 +185,7 @@ so it runs such members alongside the others.
 `from_fair` takes a configured `fair.FAIR` and returns the configuration, inputs and time axis
 of one of its configs and scenarios:
 
+<!-- docs-test: skip (needs a configured fair.FAIR object that the page never builds) -->
 ```python
 from rscm.fair import from_fair
 

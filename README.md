@@ -26,7 +26,8 @@ It is also a testbed for modularising MAGICC and reimplementing it in Rust.
 * Emissions-driven and concentration-driven MAGICC models (`rscm.magicc.emissions_driven`,
   `rscm.magicc.concentration_driven`),
   with the `rscm.magicc.magicc7` adapter to translate MAGICC7's configuration.
-  They match MAGICC7 v7.5.3 on its SSP245 runs and on every member of its AR6 probabilistic ensemble.
+  They match MAGICC7 v7.5.3 on its SSP245 runs and on its AR6 probabilistic ensemble.
+  The test suite checks 28 of the 600 members, and checking the rest needs the MAGICC7 binary.
 * A port of FaIR v2.2.5 (`rscm.fair`), with ensemble runs and conversion from a configured `fair.FAIR`.
 * Model specs (`rscm.spec`) to inspect and compare models, and runners that compile a model once
   and run many members in parallel (`rscm.run_one`, `rscm.run_ensemble`, `rscm.calibrate.Runner`).

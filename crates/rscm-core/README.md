@@ -7,9 +7,6 @@ climate model.
 
 ## Installation
 
-Add this to your `Cargo.toml`
-
-```toml
-[dependencies]
-rscm-core = "0.1"
+```bash
+cargo add rscm-core
 ```
