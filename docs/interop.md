@@ -19,6 +19,30 @@ so the code below works for MAGICC, FaIR, the two-layer model and models you bui
 
 xarray is optional. Install it with the `xarray` extra, `pip install rscm[xarray]`.
 
+The examples below use the `model` of a MAGICC run.
+This one runs on a linear ramp of emissions, as in [MAGICC runs](magicc_runs.md):
+
+```python
+import numpy as np
+
+import rscm
+from rscm.core import TimeAxis
+from rscm.magicc import full, magicc7
+
+years = np.arange(1750.0, 2101.0)
+time_axis = TimeAxis.from_values(years)
+ramp = np.linspace(0.1, 1.0, len(years))
+emissions = {
+    f"{species}|{sector}": ramp
+    for species in full.SECTORAL_EMISSIONS
+    for sector in ("Fossil", "Biosphere")
+}
+emissions |= {species: np.zeros(len(years)) for species in full.halocarbon_species()}
+structure = {"time_axis": time_axis}
+structure["natural_emissions"] = magicc7.natural_emissions(structure, emissions)
+model = rscm.run_one(magicc7, structure, emissions, time_axis)
+```
+
 ## Results as a DataFrame
 
 ```python
@@ -97,6 +121,7 @@ A file such as a CSV keeps none of them.
 Pass them when reading one, or the last step is as long as the one before,
 interpolation is linear and grids have their default weights:
 
+<!-- docs-test: skip (reads a results.csv file that the reader supplies) -->
 ```python
 import pandas as pd
 
@@ -125,6 +150,7 @@ Long data, with one row per time, becomes wide with
 A `ModelBuilder` takes the collection as prescribed data,
 interpolating each series onto the model's time axis with its strategy:
 
+<!-- docs-test: skip (reads a scenario.csv file that the reader supplies) -->
 ```python
 scenario = pd.read_csv("scenario.csv", index_col=["variable", "unit", "region"])
 prescribed = from_dataframe(
@@ -143,6 +169,7 @@ model = (
 and so do `rscm.run_one` and `rscm.run_ensemble` for each FaIR scenario.
 `to_inputs` interpolates each series onto `time_axis` and returns them in that form:
 
+<!-- docs-test: skip (needs FaIR inputs and a config that the page never builds) -->
 ```python
 import rscm
 from rscm.fair import adapter
@@ -176,14 +203,18 @@ so it takes a long layout rather than the wide layout of `to_dataframe`.
 It has a row per observation, with `time`, `value` and `uncertainty` columns
 and a `variable` column or `variable=` argument.
 It reads no unit or region, so select one region and convert to the model's units first.
-Stack a wide DataFrame into the long layout:
+Stack a wide DataFrame into the long layout.
+A `relative_error` needs a nonzero value, so drop the NaN and zero values first:
 
 ```python
+from rscm.calibrate import Target
+
 observed = model.timeseries().to_dataframe()
 obs_df = (
     observed.xs("World", level="region")
     .droplevel("unit")
     .stack()
+    .loc[lambda values: values.notna() & (values != 0)]
     .rename("value")
     .reset_index()
 )

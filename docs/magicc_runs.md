@@ -203,6 +203,7 @@ not within the table.
 So an AR6 member's configuration runs as it is,
 or the configurations of the AR6 drawnset make a table with one row per member:
 
+<!-- docs-test: skip (needs the AR6 drawnset file, which is not public) -->
 ```python
 import json
 
