@@ -7,9 +7,6 @@ framework.
 
 ## Installation
 
-Add this to your `Cargo.toml`
-
-```toml
-[dependencies]
-rscm-magicc = "0.3"
+```bash
+cargo add rscm-magicc
 ```
