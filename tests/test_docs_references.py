@@ -6,7 +6,10 @@ ROOT = Path(__file__).parents[1]
 DOCS = ROOT / "docs"
 
 # Spans that name something deliberately absent, each with its reason.
-ALLOWED: set[str] = set()
+ALLOWED = {
+    # Build output, named `.pyd` on Windows.
+    "python/rscm/_lib.abi3.so",
+}
 
 # History, not documentation of the current API.
 EXCLUDED = ("plans/", "changelog.md")
