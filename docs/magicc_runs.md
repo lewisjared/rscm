@@ -506,8 +506,10 @@ The concentration-driven land CO2 flux agrees within 1e-12 GtC/yr,
 because RSCM takes it as the change in pools of about 500 GtC.
 The inverse CH4 emissions agree within 0.2% in the 1750s and to about a relative 1e-6 after.
 
-All 600 members of the AR6 ensemble match MAGICC7's temperature, concentrations and permafrost emissions
-to the last bit in every year.
+Run locally against the MAGICC7 binary, all 600 members of the AR6 ensemble match MAGICC7's temperature,
+concentrations and permafrost emissions to the last bit in every year.
+The test suite checks the 28 members above, because the binary and the AR6 parameter sets are not public.
+With both installed,
 `scripts/regression/generate_ar6_ensemble.py --members all` writes the whole ensemble to check.
 
 The bisection on the nitrogen pool makes the nitrogen-limited run chaotic in MAGICC7 too:
