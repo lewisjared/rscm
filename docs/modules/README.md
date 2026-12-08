@@ -42,7 +42,7 @@ They compare with MAGICC7's full-precision binary output at a relative tolerance
 | [Nitrogen Limitation](module_13_nitrogen_limitation.md)   | Implemented | `TerrestrialCarbon` with `nitrogen`                                                                      | `carbon/nitrogen.rs`                                           | `test_nitrogen_coupled_run`: limitation factor, nitrogen pool and NPP at relative 1e-4 (MAGICC7 writes them only as text), temperature and concentrations at 1e-9                                          | [#116](https://github.com/lewisjared/rscm/issues/116) |
 | [Sea Level Rise](module_14_sea_level_rise.md)             | Implemented | `SeaLevelRise`, thermal expansion in `ClimateUDEB`                                                       | `climate/sea_level.rs`, `climate/udeb/`                        | `tests/regression/test_sea_level.py::test_contribution`: each contribution and the total                                                                                                                   | [#117](https://github.com/lewisjared/rscm/issues/117) |
 | [Main Step](module_15_main_step.md)                       | Implemented | `emissions_driven`, `concentration_driven`                                                               | `python/rscm/magicc/model.py`                                  | `test_default_run` and `test_concentration_driven_run`: temperature, every concentration and total ERF                                                                                                     | [#105](https://github.com/lewisjared/rscm/issues/105) |
-| Volcanic and solar forcing                                | Implemented | `rscm.magicc.prescribed`: `solar`, `volcanic_pattern`, `volcanic_substeps`                               | `python/rscm/magicc/prescribed.py`, `climate/udeb/`            | `test_prescribed_forcing[Solar]`. Volcanic through `test_coupled_run` temperature. `tests/test_magicc_prescribed.py` checks the volcanic pattern                                                           | [#106](https://github.com/lewisjared/rscm/issues/106) |
+| Volcanic and solar forcing                                | Implemented | `rscm.magicc.prescribed`: `on_axis`, `volcanic_substeps`. Solar: `rscm.magicc.full.prescribed_forcing`   | `python/rscm/magicc/prescribed.py`, `climate/udeb/`            | `test_prescribed_forcing[Solar]`. Volcanic through `test_coupled_run` temperature. `tests/test_magicc_prescribed.py` checks `volcanic_substeps`                                                            | [#106](https://github.com/lewisjared/rscm/issues/106) |
 | Land-use albedo forcing                                   | Implemented | `rscm.magicc.prescribed.land_use`                                                                        | `python/rscm/magicc/prescribed.py`                             | `test_prescribed_forcing[Land-use Change]`                                                                                                                                                                 | [#107](https://github.com/lewisjared/rscm/issues/107) |
 
 MAGICC7 calculates the historical aerosol, land-use, solar and volcanic forcing before the run
@@ -57,7 +57,7 @@ Monthly volcanic forcing enters `ClimateUDEB` through its `subannual_forcing` pa
 Two Python models chain the components.
 See [MAGICC runs](../magicc_runs.md) for usage.
 
-- `rscm.magicc.emissions_driven` couples every component above except the Rust aerosol components.
+- `rscm.magicc.emissions_driven` couples every component above.
   `Permafrost` and `SeaLevelRise` are optional.
 - `rscm.magicc.concentration_driven` has the same components,
   with every concentration prescribed for the whole run.
@@ -150,7 +150,6 @@ Within the groups:
 - `GHGForcing`, `OzoneForcing`, the halocarbon forcing and the prescribed forcing
   meet in `ForcingAggregation`.
 
-The Rust aerosol components are left out because no runner uses them.
 The [coupled MAGICC model](../notebooks/magicc_coupled_model.py) tutorial draws every coupling
 between the components from the model RSCM builds.
 
