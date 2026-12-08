@@ -3,6 +3,9 @@ site_description: Simple Climate Model built in Rust
 # Read the Docs sets this per version, so notebook download links resolve there.
 site_url: !ENV [READTHEDOCS_CANONICAL_URL, "https://rscm.readthedocs.io/en/latest/"]
 edit_uri: blob/main/docs/
+# Design documents for delivered work, kept in the repository as history.
+exclude_docs: |
+  plans/
 
 repo_name: lewisjared/rscm
 repo_url: https://github.com/lewisjared/rscm

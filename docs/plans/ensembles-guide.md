@@ -1,7 +1,9 @@
 # Running models and ensembles: a guide for modellers
 
+> **Status**: delivered. This is the design as it was proposed, kept as history.
+> The [documentation](https://rscm.readthedocs.io/en/latest/) describes the API as built.
+
 This guide describes the proposed way to run any RSCM model, from one run to an AR6 ensemble or a calibration.
-None of it exists yet.
 The design and its slices are in [the ensemble plan](ensembles.md).
 The terms are defined in the [glossary](https://github.com/lewisjared/rscm/blob/main/GLOSSARY.md).
 The code below shows the intended shape rather than a final API.

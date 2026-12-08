@@ -1,5 +1,8 @@
 # Resolve coupling once, from labelled components
 
+> **Status**: delivered. This is the design as it was proposed, kept as history.
+> The [documentation](https://rscm.readthedocs.io/en/latest/) describes the API as built.
+
 ## Outcome
 
 One function, `resolve`, makes every step coupling decision for a model.

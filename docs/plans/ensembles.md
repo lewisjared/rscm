@@ -1,5 +1,8 @@
 # Run every ensemble through one staged interface
 
+> **Status**: delivered. This is the design as it was proposed, kept as history.
+> The [documentation](https://rscm.readthedocs.io/en/latest/) describes the API as built.
+
 ## Outcome
 
 Every model runs through the same four stages, split by what invalidates their work:
