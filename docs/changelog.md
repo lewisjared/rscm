@@ -1,3 +1,109 @@
+## rscm 0.11.0 (2026-12-13)
+
+### ⚠️ Breaking Changes ⚠️
+
+- `rscm.magicc.magicc7.patches` returns a `PatchTable` rather than a list,
+  and an adapter's `patches` may return either.
+  A `PatchTable` has a length and can be indexed and iterated, but cannot be extended or sliced. ([#311](https://github.com/lewisjared/rscm/pull/311))
+- `ClimateUDEB` rejected `temperature_adjustment_alpha` below 1 and a positive `temperature_adjustment_gamma`,
+  as MAGICC7 does. ([#312](https://github.com/lewisjared/rscm/pull/312))
+- A record of a model with `ClimateUDEB` saved before this release no longer restores,
+  because its state lacks the MAGICC7 heat content baselines that `MAGICC7 Heat Uptake` differences against.
+  Rerun the model to make a new record. ([#320](https://github.com/lewisjared/rscm/pull/320))
+
+### Features
+
+- Added `rscm.core.PatchTable`, members of an ensemble as rows of parameter values,
+  patched only as each runs.
+  `ParameterSpace.patch_table` makes one, checking every row up front,
+  and `rscm.core.run_ensemble` takes it in place of a list of patches,
+  so an ensemble no longer holds every member's patch at once. ([#311](https://github.com/lewisjared/rscm/pull/311))
+- `rscm.run_ensemble` and `rscm.core.run_ensemble` take `share_history`, off by default.
+  Each member then runs the steps every scenario's prescribed data agrees on once,
+  and continues each scenario from there.
+  The results are bit-identical to running each scenario on its own,
+  unless a component reads prescribed data more than a step ahead,
+  its initialise hook reads data past the shared steps,
+  or its state holds a NaN or infinity in a field without `rscm_core::non_finite`.
+  For the AR6 ensemble over 10 SSP scenarios, this took about 60% less CPU. ([#314](https://github.com/lewisjared/rscm/pull/314))
+- The MAGICC7 translation now supports `rf_total_runmodus` run modes other than `ALL`, apart from `NONCO2EMISSIONS`.
+  `ForcingAggregation` gained `total_agents`, which selects the agents in the total forcing
+  while the reported subtotals still count every agent.
+  See [forcing aggregation](modules/module_07b_rf_aggregation.md#run-modes). ([#319](https://github.com/lewisjared/rscm/pull/319))
+- `ClimateUDEB` now writes `MAGICC7 Ocean Heat Content` and `MAGICC7 Heat Uptake`,
+  MAGICC7's definitions of ocean heat content and heat uptake,
+  so they compare with MAGICC7's `Heat Content|Ocean` and `Heat Uptake` directly.
+  `Ocean Heat Content` and `Heat Uptake` are unchanged. ([#320](https://github.com/lewisjared/rscm/pull/320))
+- Added `EnsembleResult.rscm_version` and `EnsembleResult.adapter`,
+  which record the rscm version and the adapter that ran an ensemble.
+  `EnsembleResult.to_xarray()` and the dataset from `rscm.fair.run_ensemble` carry both
+  as the attrs `rscm_version` and `adapter`. ([#322](https://github.com/lewisjared/rscm/pull/322))
+
+### Improvements
+
+- Sped up calibration and large ensembles.
+
+  - `ParameterSpace.patches` and `rscm.calibrate.Runner` serialise each patched component once per table
+    instead of once per member.
+  - `EnsembleSampler` stops each run at the target's last observation,
+    because its likelihood reads nothing later.
+    MCMC on MAGICC7 took about 25% less CPU per posterior evaluation, with identical chains.
+  - `PointEstimator`'s random search runs its samples on the runner's threads in batches,
+    instead of one model at a time.
+  - `rscm.run_ensemble` holds about 0.3 kB per member for the members' parameters,
+    instead of about 320 kB of patches,
+    so a 4000-member AR6 ensemble peaked at 0.28 GB instead of 1.57 GB.
+  - `EnsembleSampler` no longer starts threads beyond the runner's `n_threads`,
+    and `rscm.run_ensemble` without `n_threads` reuses the shared thread pool.
+  - `rscm.run_ensemble` runs every group of members on the thread pool at once,
+    instead of one group after another.
+  - `magicc7.patches` checks its members while their patch table builds,
+    and the checks are faster, so 600 AR6 members take 0.35 s instead of 0.68 s.
+
+  ([#311](https://github.com/lewisjared/rscm/pull/311))
+- `rscm.run_ensemble` gave NaN for an output that a group's structure does not store,
+  so members with and without permafrost could run in one call. ([#312](https://github.com/lewisjared/rscm/pull/312))
+- Sped up MAGICC7 runs by about 35%, with bit-identical results.
+  The ocean carbon convolution adds each new flux into running sums instead of re-summing the whole history every substep,
+  and release builds use link-time optimisation. ([#314](https://github.com/lewisjared/rscm/pull/314))
+- Sped up checking the parameters of a MAGICC7 ensemble in `magicc7.patches`, which `rscm.run_ensemble` calls.
+  Members are checked a column at a time, so 600 AR6 members take about 5 ms rather than 0.2 s.
+  The issues reported are unchanged. ([#315](https://github.com/lewisjared/rscm/pull/315))
+- Python components no longer copy every input's history each step.
+  Their input windows now read values from the model's storage when accessed,
+  so the cost of a step no longer grows with the length of the run. ([#317](https://github.com/lewisjared/rscm/pull/317))
+
+### Bug Fixes
+
+- The MAGICC7 components now match MAGICC v7.5.3 to the last bit
+  in temperature, concentrations and permafrost emissions,
+  for all 600 AR6 members and wide samples of parameters around them.
+
+  - Removed land carbon floors that MAGICC7 does not have:
+    the 1 year detritus turnover floor, the zero floors on the detritus, soil and no-feedback pools,
+    and the 0.1 fertilisation floor.
+    Members with a short detritus turnover time or heavy deforestation moved by up to 2.8 K.
+  - Applied the volcanic forcing scale before the efficacy, as MAGICC7 does.
+    Since #227 every run differed in the last bits, and 19 AR6 members by up to 1.7e-6 K.
+  - Reproduced MAGICC7's rounding in the HILDA and 2D-BERN ocean impulse responses,
+    the Gifford fertilisation factor, the sigmoid fertilisation offset,
+    the rescaled soil fraction and the permafrost band pools.
+
+  ([#312](https://github.com/lewisjared/rscm/pull/312))
+- `Lifetime|N2O` and `Inverse Emissions|CH4` now match MAGICC7 to the last bit while concentrations are prescribed,
+  and `Ocean Surface Partial Pressure|CO2` does from the second year.
+  The N2O lifetime follows the prescribed concentration,
+  and the CH4 inverse emissions balance the concentration change against the year's sink. ([#316](https://github.com/lewisjared/rscm/pull/316))
+- Fixed Ctrl-C during `Model.run`, `run_models` and `run_ensemble`, which now stop within about 50 ms instead of after every member has finished. ([#318](https://github.com/lewisjared/rscm/pull/318))
+
+### Improved Documentation
+
+- Removed references to deleted MAGICC functions and components from the module status page,
+  fixed the install instructions in the crate READMEs and stated which AR6 members the test suite checks.
+  Added a test that runs the Python snippets in the getting started, MAGICC, FaIR and interop pages,
+  apart from five that need inputs the pages do not build. ([#323](https://github.com/lewisjared/rscm/pull/323))
+
+
 ## rscm 0.10.0 (2026-12-01)
 
 ### ⚠️ Breaking Changes ⚠️
