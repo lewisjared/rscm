@@ -77,6 +77,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "approx"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "28ac12ddbd5e72509982e9f80db596a54bbf212bf464cfffd33a91c19f210c49"
+
+[[package]]
 name = "atomic-polyfill"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -637,7 +643,7 @@ version = "0.33.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d43ddcacf343185dfd6de2ee786d9e8b1c2301622afab66b6c73baf9882abfd"
 dependencies = [
- "approx",
+ "approx 0.5.1",
  "matrixmultiply",
  "num-complex",
  "num-rational",
@@ -654,7 +660,7 @@ version = "0.34.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df76ea0ff5c7e6b88689085804d6132ded0ddb9de5ca5b8aeb9eeadc0508a70a"
 dependencies = [
- "approx",
+ "approx 0.5.1",
  "glam 0.14.0",
  "glam 0.15.2",
  "glam 0.16.0",
@@ -1176,7 +1182,7 @@ dependencies = [
 name = "rscm-calibrate"
 version = "0.11.0"
 dependencies = [
- "approx",
+ "approx 0.7.2",
  "indexmap",
  "ndarray",
  "numpy",
@@ -1199,7 +1205,7 @@ dependencies = [
 name = "rscm-components"
 version = "0.11.0"
 dependencies = [
- "approx",
+ "approx 0.7.2",
  "numpy",
  "ode_solvers",
  "pyo3",
@@ -1254,7 +1260,7 @@ dependencies = [
 name = "rscm-fair"
 version = "0.11.0"
 dependencies = [
- "approx",
+ "approx 0.7.2",
  "nalgebra 0.34.2",
  "ndarray",
  "pyo3",
@@ -1279,7 +1285,7 @@ dependencies = [
 name = "rscm-magicc"
 version = "0.11.0"
 dependencies = [
- "approx",
+ "approx 0.7.2",
  "ndarray",
  "numpy",
  "pyo3",
@@ -1466,7 +1472,7 @@ version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c99284beb21666094ba2b75bbceda012e610f5479dfcc2d6e2426f53197ffd95"
 dependencies = [
- "approx",
+ "approx 0.5.1",
  "num-complex",
  "num-traits",
  "paste",
@@ -1500,7 +1506,7 @@ version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2a3fe7c28c6512e766b0874335db33c94ad7b8f9054228ae1c2abd47ce7d335e"
 dependencies = [
- "approx",
+ "approx 0.5.1",
  "nalgebra 0.33.3",
  "num-traits",
  "rand 0.8.5",
