@@ -29,7 +29,7 @@ numpy = { workspace = true, optional = true }
 python = ["pyo3", "numpy"]
 
 [dev-dependencies]
-approx = "0.5"
+approx = "0.7"
 serde_json = "1.0"
 rand_chacha = "0.10"
 tempfile = "3.27"
